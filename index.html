@@ -195,7 +195,7 @@ button:focus-visible,a:focus-visible{outline:3px solid var(--hv);outline-offset:
 <script src="weather.js"></script>
 <script>
 "use strict";
-const APP_VERSION = "3.7"; // keep in step with CACHE in sw.js
+const APP_VERSION = "3.8"; // keep in step with CACHE in sw.js
 
 /* ---------- Settings ---------- */
 const FIREBASE_CONFIG = {
@@ -299,15 +299,17 @@ function msOf(v){ const t = v && (v.toMillis ? v.toMillis() : (v.seconds ? v.sec
 // Older projects only have the original shared "completed" field, which is read as the gas flag.
 function gasDone(p){ return !!(p && (p.gasCompleted ?? p.completed)); }
 function dritDone(p){ return !!(p && p.dritCompleted); }
-function modDone(p, mod){ return mod==="drit" ? dritDone(p) : gasDone(p); }
+function recDone(p){ return !!(p && p.recCompleted); }
+function modDone(p, mod){ return mod==="drit" ? dritDone(p) : mod==="rec" ? recDone(p) : gasDone(p); }
 // Which module lists a project appears in: the module it was started from, or any module that has records for it.
 // Projects from before modules existed have no "modules" field and count as gas projects.
 function inMod(p, mod){
   if(mod==="drit") return !!((p.modules && p.modules.drit) || projDrits(p.id).length);
+  if(mod==="rec") return !!((p.modules && p.modules.rec) || projRecords(p.id).length);
   return !p.modules || !!p.modules.gas || projVisits(p.id).length>0;
 }
 function markMod(p, mod){ if(!p || (p.modules && p.modules[mod])) return; p.modules = p.modules||{}; p.modules[mod] = true; queueUpdate("projects", p.id, "modules."+mod, true); }
-const MODS = {gas:{label:"Gas monitoring", home:"#/gas", proj:n=>`#/p/${n}`}, drit:{label:"DRIT tests", home:"#/drit", proj:n=>`#/dp/${n}`}};
+const MODS = {gas:{label:"Gas monitoring", home:"#/gas", proj:n=>`#/p/${n}`}, drit:{label:"DRIT tests", home:"#/drit", proj:n=>`#/dp/${n}`}, rec:{label:"Field records", home:"#/rec", proj:n=>`#/rp/${n}`}};
 function plannedVisits(p){ const n = parseInt(String(p && p.gasVisitsPlanned || "").trim(), 10); return n>0 && n<100 ? n : 0; }
 // A visit's place in the sequence: its visit number if it has one, otherwise its order by date.
 function visitOrdinal(v){ const i = VISIT_NOS.indexOf(v.visitNo); if(i>=0) return i+1; return projVisits(v.projectNum).findIndex(x=>x.id===v.id) + 1; }
@@ -322,10 +324,11 @@ let app, auth, fdb, user = null;
 const projects = new Map(); // num -> project
 const visits = new Map();   // id -> visit
 const drits = new Map();    // id -> DRIT test
-let loaded = {projects:false, visits:false, drits:false};
-let pendingRemote = {projects:false, visits:false, drits:false};
-let dritError = "";
-function colMap(col){ return col==="projects" ? projects : col==="drits" ? drits : visits; }
+const records = new Map();  // id -> field record (location, grid ref, project's own fields)
+let loaded = {projects:false, visits:false, drits:false, records:false};
+let pendingRemote = {projects:false, visits:false, drits:false, records:false};
+let dritError = "", recError = "";
+function colMap(col){ return col==="projects" ? projects : col==="drits" ? drits : col==="records" ? records : visits; }
 let syncError = "";
 let unsubs = [];
 let tokenRetried = false;
@@ -344,7 +347,7 @@ function startFirebase(){
     route();
   });
 }
-function stopListeners(){ unsubs.forEach(f=>f()); unsubs=[]; projects.clear(); visits.clear(); drits.clear(); loaded={projects:false,visits:false,drits:false}; }
+function stopListeners(){ unsubs.forEach(f=>f()); unsubs=[]; projects.clear(); visits.clear(); drits.clear(); records.clear(); loaded={projects:false,visits:false,drits:false,records:false}; }
 function startListeners(){
   const onErr = async e => {
     if(e && e.code==="permission-denied" && !tokenRetried && user){ tokenRetried = true; try{ await user.getIdToken(true); }catch(_){} stopListeners(); startListeners(); return; }
@@ -374,6 +377,17 @@ function startListeners(){
       : "DRIT test sync problem: " + (e && (e.code||e.message));
     loaded.drits = true; paintStatus(); route(true);
   }));
+  // Field records also have their own error, for the same reason.
+  unsubs.push(FB.onSnapshot(FB.query(FB.collection(fdb,"records"), FB.where("deleted","==",false)), {includeMetadataChanges:true}, snap => {
+    records.clear(); snap.forEach(d => records.set(d.id, {...d.data(), id:d.id}));
+    reapplyPending("records", records);
+    loaded.records = true; pendingRemote.records = snap.metadata.hasPendingWrites; recError=""; onData();
+  }, e => {
+    recError = e && e.code==="permission-denied"
+      ? "The database refused access to field records. Publish the updated Firestore rules (they add the records collection). Don't record real data until this clears."
+      : "Field records sync problem: " + (e && (e.code||e.message));
+    loaded.records = true; paintStatus(); route(true);
+  }));
 }
 
 /* Edits are applied to memory straight away and written to Firestore after a short pause.
@@ -383,6 +397,7 @@ function startListeners(){
 const BACKUP_KEY = "gasfield.backup";
 let backup = (()=>{ try{ const b=JSON.parse(localStorage.getItem(BACKUP_KEY)||"null"); if(b&&b.projects&&b.visits) return b; }catch(e){} return {projects:{},visits:{}}; })();
 if(!backup.drits) backup.drits = {};
+if(!backup.records) backup.records = {};
 let backupTimer = null;
 function markBackup(col, id){
   const o = colMap(col).get(id); if(!o) return;
@@ -391,11 +406,12 @@ function markBackup(col, id){
 }
 function saveBackup(){ clearTimeout(backupTimer); backupTimer=null; try{ localStorage.setItem(BACKUP_KEY, JSON.stringify(backup)); }catch(e){} }
 function lostRecords(){
-  if(!loaded.projects || !loaded.visits || syncError || pend.size || pendingRemote.projects || pendingRemote.visits) return {projects:[], visits:[], drits:[]};
+  if(!loaded.projects || !loaded.visits || syncError || pend.size || pendingRemote.projects || pendingRemote.visits) return {projects:[], visits:[], drits:[], records:[]};
   const dritsOK = dritOn() && loaded.drits && !dritError && !pendingRemote.drits;
   return { projects: Object.values(backup.projects).filter(b=>!projects.has(b.id)),
            visits: Object.values(backup.visits).filter(b=>!b.deleted && !visits.has(b.id)),
-           drits: dritsOK ? Object.values(backup.drits).filter(b=>!b.deleted && !drits.has(b.id)) : [] };
+           drits: dritsOK ? Object.values(backup.drits).filter(b=>!b.deleted && !drits.has(b.id)) : [],
+           records: loaded.records && !recError && !pendingRemote.records ? Object.values(backup.records).filter(b=>!b.deleted && !records.has(b.id)) : [] };
 }
 const pend = new Map(); // "col/id" -> {col,id,fields}
 let flushTimer = null;
@@ -497,6 +513,7 @@ function curObj(){
   if(cur.kind==="loc") return v && reading(v, cur.locId);
   if(cur.kind==="projedit") return curProject();
   if(cur.kind==="drit") return drits.get(cur.dritId);
+  if(cur.kind==="rec") return records.get(cur.recId);
   return null;
 }
 // Where an edit to field k on the current screen is stored.
@@ -509,6 +526,7 @@ function editTarget(k){
   }
   if(cur.kind==="projedit") return {col:"projects", id:cur.projNum, path:k};
   if(cur.kind==="drit") return {col:"drits", id:cur.dritId, path:k};
+  if(cur.kind==="rec") return {col:"records", id:cur.recId, path:k};
   return null;
 }
 function applyEdit(k, value){
@@ -528,8 +546,9 @@ function bar(title, backHref, mod, backLabel){
 function paintStatus(){
   const s=$("#status"); if(!s) return;
   if(!user || !user.emailVerified){ s.className="status"; s.textContent=""; return; }
-  if(syncError || (dritError && cur.kind==="drit")){ s.className="status err"; s.textContent="Sync problem"; s.title=syncError||dritError; return; }
-  const waiting = pend.size>0 || pendingRemote.projects || pendingRemote.visits || pendingRemote.drits;
+  const recErr = recError && (cur.kind==="rec" || cur.mod==="rec");
+  if(syncError || (dritError && cur.kind==="drit") || recErr){ s.className="status err"; s.textContent="Sync problem"; s.title=syncError||(recErr?recError:dritError); return; }
+  const waiting = pend.size>0 || pendingRemote.projects || pendingRemote.visits || pendingRemote.drits || pendingRemote.records;
   s.className="status";
   if(!waiting) s.textContent = "Synced ✓";
   else s.textContent = navigator.onLine ? "Syncing…" : "On phone · will sync";
@@ -585,7 +604,9 @@ function onData(){
   paintStatus();
   if(!loaded.projects || !loaded.visits) return;
   if(cur.kind==="drit" && !drits.has(cur.dritId)) return route();
-  if(["details","fresh","loc","projedit","drit"].includes(cur.kind) && document.querySelector("main [data-k]")) return refreshForm();
+  if(cur.kind==="rec" && !records.has(cur.recId)) return route();
+  if(cur.kind==="rec" && recFieldSig() !== recFieldsShown) return route(true); // fields added or removed elsewhere
+  if(["details","fresh","loc","projedit","drit","rec"].includes(cur.kind) && document.querySelector("main [data-k]")) return refreshForm();
   if(cur.kind==="home" && $("#plist")) { $("#plist").innerHTML = projectListHTML(cur.mod); return; }
   const a = document.activeElement; if(a && a.matches && a.matches("main input, main textarea")) return; // don't interrupt typing
   if(cur.kind!=="newproj" && cur.kind!=="import" && cur.kind!=="auth") route(true);
@@ -650,7 +671,7 @@ async function verifyContinue(){
 }
 
 /* ---------- Screens: launcher, module homes and projects ---------- */
-let homeSearch = {gas:"", drit:""}, showCompleted = {gas:false, drit:false};
+let homeSearch = {gas:"", drit:"", rec:""}, showCompleted = {gas:false, drit:false, rec:false};
 const LAST_MOD_KEY = "gasfield.lastModule";
 function setLastMod(m){ try{ localStorage.setItem(LAST_MOD_KEY, m); }catch(e){} }
 function lastMod(){ try{ const m = localStorage.getItem(LAST_MOD_KEY); return MODS[m] ? m : ""; }catch(e){ return ""; } }
@@ -664,22 +685,24 @@ function topNoticesHTML(){
 function footerHTML(){ return `<p class="muted small version">Signed in as ${esc(user.displayName||user.email)} · <button class="linkbtn" data-act="sign-out">Sign out</button><br>Version ${APP_VERSION}</p>`; }
 const ICONS = {
   gas:`<svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 44V22h8v22"/><path d="M14 22h20"/><path d="M24 16c-3-3-3-6 0-9"/><path d="M31 15c-2-2-2-4 0-6"/><path d="M17 15c-2-2-2-4 0-6"/><path d="M10 44h28"/></svg>`,
-  drit:`<svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="24" cy="12" rx="18" ry="5"/><ellipse cx="24" cy="12" rx="9" ry="2.5"/><path d="M6 12v16c0 2.8 8 5 18 5s18-2.2 18-5V12"/><path d="M24 36v6"/><path d="M18 40l6 4 6-4"/></svg>`
+  drit:`<svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="24" cy="12" rx="18" ry="5"/><ellipse cx="24" cy="12" rx="9" ry="2.5"/><path d="M6 12v16c0 2.8 8 5 18 5s18-2.2 18-5V12"/><path d="M24 36v6"/><path d="M18 40l6 4 6-4"/></svg>`,
+  rec:`<svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 4c-6.1 0-11 4.9-11 11 0 8.2 11 19 11 19s11-10.8 11-19c0-6.1-4.9-11-11-11z"/><circle cx="17" cy="15" r="4"/><path d="M33 24h10"/><path d="M33 32h10"/><path d="M27 40h16"/></svg>`
 };
 const DRIT_WIP = `<p class="notice" style="border-left-color:var(--warn)"><strong>Work in progress.</strong> DRIT tests are still being tested. Keep a paper record as backup and check the spreadsheet before using it.</p>`;
 function renderLauncher(){
   cur={kind:"launcher"};
   bar("Field tools");
   let h = topNoticesHTML();
-  const lost = lostRecords(), nLost = lost.projects.length + lost.visits.length + lost.drits.length;
+  const lost = lostRecords(), nLost = lost.projects.length + lost.visits.length + lost.drits.length + lost.records.length;
   if(nLost) h += `<a class="item" href="#/restore" style="border-color:var(--warn);margin-bottom:8px"><div class="main"><div class="title">${nLost} record${nLost===1?"":"s"} saved on this phone ${nLost===1?"isn't":"aren't"} in the database</div><div class="sub">Tap to restore them.</div></div><span class="chev">›</span></a>`;
   const ready = loaded.projects && loaded.visits;
   const count = mod => ready ? [...projects.values()].filter(p=>inMod(p,mod) && !modDone(p,mod)).length : null;
-  const nGas = count("gas"), nDrit = loaded.drits ? count("drit") : null, nRun = [...drits.values()].filter(isRunning).length;
+  const nGas = count("gas"), nDrit = loaded.drits ? count("drit") : null, nRec = loaded.records ? count("rec") : null, nRun = [...drits.values()].filter(isRunning).length;
   const plural = (n, w) => n===null ? "Loading…" : `${n} ongoing ${w}${n===1?"":"s"}`;
   h += `<h2>Choose a tool</h2><div class="tiles">
     <a class="tile" href="#/gas">${ICONS.gas}<div class="main"><div class="title">Gas monitoring</div><div class="sub">Gas and groundwater monitoring visits · ${plural(nGas,"project")}</div></div><span class="chev">›</span></a>
     <a class="tile" href="#/drit">${ICONS.drit}<div class="main"><div class="title">DRIT tests <span class="pill warn-p">WIP</span></div><div class="sub">Double ring infiltrometer · ${nRun?`<b style="color:var(--hv-text)">${nRun} running</b> · `:""}${plural(nDrit,"project")}</div></div><span class="chev">›</span></a>
+    <a class="tile" href="#/rec">${ICONS.rec}<div class="main"><div class="title">Field records</div><div class="sub">Location, grid reference and your own readings, as an Excel list · ${plural(nRec,"project")}</div></div><span class="chev">›</span></a>
   </div>`;
   h += `<p class="muted small" style="margin-top:12px">Projects are shared between tools. Each tool keeps its own records and its own completed list.</p>`;
   h += footerHTML();
@@ -703,12 +726,13 @@ function renderHome(mod){
 }
 function projectListHTML(mod){
   mod = mod || "gas";
-  if(!loaded.projects || !loaded.visits || (mod==="drit" && !loaded.drits)) return `<div class="panel empty"><p class="muted">Loading…</p></div>`;
+  if(!loaded.projects || !loaded.visits || (mod==="drit" && !loaded.drits) || (mod==="rec" && !loaded.records)) return `<div class="panel empty"><p class="muted">Loading…</p></div>`;
   const q = homeSearch[mod].trim().toLowerCase();
   const match = p => !q || String(p.fullNo).toLowerCase().includes(q) || String(p.site||"").toLowerCase().includes(q);
   const all = [...projects.values()].filter(p => inMod(p,mod) && match(p));
   const live = all.filter(p=>!modDone(p,mod)), done = all.filter(p=>modDone(p,mod));
-  const lastOf = p => { if(mod==="drit"){ const ds=projDrits(p.id); return ds.length ? ds[ds.length-1].date : ""; } return lastActivity(p); };
+  const lastOf = p => { if(mod==="drit"){ const ds=projDrits(p.id); return ds.length ? ds[ds.length-1].date : ""; }
+    if(mod==="rec"){ const rs=projRecords(p.id); return rs.length ? rs[rs.length-1].at : ""; } return lastActivity(p); };
   const sortFn = (a,b) => String(lastOf(b)||"").localeCompare(String(lastOf(a)||"")) || String(b.id).localeCompare(String(a.id));
   const gasItem = p => { const vs=projVisits(p.id), last=vs[vs.length-1], pl=plannedVisits(p);
     return `<a class="item" href="#/p/${p.id}"><span class="tag">${esc(p.fullNo)}</span><div class="main"><div class="title">${esc(p.site||"No site name")}</div>
@@ -717,10 +741,14 @@ function projectListHTML(mod){
   const dritItem = p => { const ds=projDrits(p.id), last=ds[ds.length-1], nr=ds.filter(isRunning).length;
     return `<a class="item" href="#/dp/${p.id}"><span class="tag">${esc(p.fullNo)}</span><div class="main"><div class="title">${esc(p.site||"No site name")}</div>
       <div class="sub">${ds.length} test${ds.length===1?"":"s"}${nr?` · ${nr} running`:""}${last?` · last ${esc(fmtDate(last.date,false))}`:""}</div></div><span class="chev">›</span></a>`; };
-  const item = mod==="drit" ? dritItem : gasItem;
+  const recItem = p => { const rs=projRecords(p.id), last=rs[rs.length-1];
+    return `<a class="item" href="#/rp/${p.id}"><span class="tag">${esc(p.fullNo)}</span><div class="main"><div class="title">${esc(p.site||"No site name")}</div>
+      <div class="sub">${rs.length} record${rs.length===1?"":"s"}${last?` · last ${esc(fmtDate(last.at,false))}`:""}</div></div><span class="chev">›</span></a>`; };
+  const item = mod==="drit" ? dritItem : mod==="rec" ? recItem : gasItem;
   let h = "";
   if(mod==="drit" && !q){ h += DRIT_WIP + runningListHTML(); if(dritError) h += `<p class="notice err-notice">${esc(dritError)}</p>`; }
-  const lost = lostRecords(), nLost = lost.projects.length + lost.visits.length + lost.drits.length;
+  if(mod==="rec" && recError) h += `<p class="notice err-notice">${esc(recError)}</p>`;
+  const lost = lostRecords(), nLost = lost.projects.length + lost.visits.length + lost.drits.length + lost.records.length;
   if(nLost) h += `<a class="item" href="#/restore" style="border-color:var(--warn);margin-top:8px"><div class="main"><div class="title">${nLost} record${nLost===1?"":"s"} saved on this phone ${nLost===1?"isn't":"aren't"} in the database</div><div class="sub">Tap to restore them.</div></div><span class="chev">›</span></a>`;
   h += `<h2>${q?"Matching projects":"Ongoing projects"}</h2>`;
   h += live.length ? `<div class="list">${live.sort(sortFn).map(item).join("")}</div>` : `<div class="panel empty"><p class="muted">${q?"No ongoing projects match.":"No ongoing projects."}</p></div>`;
@@ -730,7 +758,7 @@ function projectListHTML(mod){
   }
   // When searching, also offer matching projects that so far belong only to other tools.
   if(q){ const other = [...projects.values()].filter(p => !inMod(p,mod) && match(p));
-    if(other.length) h += `<h2>Other projects</h2><p class="muted small" style="margin:0 2px 8px">Set up in another tool. Open one to add ${mod==="drit"?"DRIT tests":"gas visits"}.</p><div class="list">${other.sort(sortFn).map(item).join("")}</div>`; }
+    if(other.length) h += `<h2>Other projects</h2><p class="muted small" style="margin:0 2px 8px">Set up in another tool. Open one to add ${mod==="drit"?"DRIT tests":mod==="rec"?"field records":"gas visits"}.</p><div class="list">${other.sort(sortFn).map(item).join("")}</div>`; }
   return h;
 }
 function renderNewProject(mod){
@@ -774,14 +802,15 @@ function addLocationsTo(p, names){
 // Project summary shared by every tool: number, site, status, Edit project, then any site links.
 function projSummaryHTML(p, mod, extraRows){
   const hp = safeUrl(p.holePlanUrl), mm = safeUrl(p.myMapsUrl);
-  const status = mod==="drit" ? (dritDone(p)?"DRIT tests completed":"Ongoing") : (gasDone(p)?"Gas monitoring completed":"Ongoing");
+  const status = modDone(p, mod) ? `${MODS[mod].label} completed` : "Ongoing";
   return `<div class="panel summary"><dl><dt>Project</dt><dd>${esc(p.fullNo)}</dd><dt>Site</dt><dd>${esc(p.site||"–")}</dd>${extraRows||""}<dt>Status</dt><dd>${status}</dd></dl>
-    <a class="btn block" href="${mod==="drit"?`#/dp/${p.id}/edit`:`#/p/${p.id}/edit`}">Edit project</a>
+    <a class="btn block" href="${MODS[mod].proj(p.id)}/edit">Edit project</a>
     ${hp||mm?`<div class="links">${hp?`<a class="btn hv block" href="${esc(hp)}" target="_blank" rel="noopener">Open hole plan</a>`:""}${mm?`<a class="btn hv block" href="${esc(mm)}" target="_blank" rel="noopener">Open MyMaps</a>`:""}</div>`:""}</div>`;
 }
-function switchHTML(p, to){
+// Links to the other tools for the same project.
+function switchHTML(p, from){
   if(!dritOn()) return "";
-  return `<a class="switch" href="${MODS[to].proj(p.id)}">${ICONS[to].replace('aria-hidden="true"','aria-hidden="true" width="28" height="28" style="color:var(--hv-text)"')}<span>${to==="drit"?"DRIT tests":"Gas monitoring"} for this project</span><span class="chev" style="flex:0">›</span></a>`;
+  return Object.keys(MODS).filter(m=>m!==from).map(to=>`<a class="switch" href="${MODS[to].proj(p.id)}">${ICONS[to].replace('aria-hidden="true"','aria-hidden="true" width="28" height="28" style="color:var(--hv-text)"')}<span>${MODS[to].label} for this project</span><span class="chev" style="flex:0">›</span></a>`).join("");
 }
 function visitTag(v, p){
   const pl = plannedVisits(p), n = visitOrdinal(v);
@@ -811,7 +840,7 @@ function renderProject(p){
   h += `<h2>Completed spreadsheet (GGT012)</h2><div class="panel"><p class="small"><strong>Download completed Gas Monitoring spreadsheet with all data</strong></p>
     <p class="muted small">One tab per location, with graphs. Project name and date of installation are left to complete by hand.${locs.length>10?` This project has ${locs.length} locations, so it comes as ${Math.ceil(locs.length/10)} files of up to 10 tabs.`:""}</p>${emailBlock("export-ggt")}
     <button class="btn block" style="margin-top:10px" data-act="export-project" data-mode="download">Download all raw data</button></div>`;
-  h += switchHTML(p, "drit");
+  h += switchHTML(p, "gas");
   $("#app").innerHTML = h;
   bindAddLoc(()=>p); bindEmailTo();
 }
@@ -821,14 +850,14 @@ function renderDritProject(p){
   bar(p.fullNo, "#/drit", "drit");
   let h = projSummaryHTML(p, "drit");
   h += projectDritsHTML(p);
-  h += switchHTML(p, "gas");
+  h += switchHTML(p, "drit");
   $("#app").innerHTML = h;
 }
 function renderProjectEdit(p, mod){
   mod = mod || "gas";
   cur={kind:"projedit", projNum:p.id, mod};
   bar("Edit project", MODS[mod].proj(p.id), mod);
-  const done = modDone(p, mod), what = mod==="drit" ? "DRIT tests" : "gas monitoring", What = mod==="drit" ? "DRIT tests" : "Gas monitoring";
+  const done = modDone(p, mod), what = mod==="drit" ? "DRIT tests" : mod==="rec" ? "field records" : "gas monitoring", What = mod==="drit" ? "DRIT tests" : mod==="rec" ? "Field records" : "Gas monitoring";
   const urlField = (k, label, ph) => `<div class="field wide"><label for="f_${k}">${label} <span class="unit">optional</span></label><input type="text" id="f_${k}" data-k="${k}" value="${esc(p[k])}" inputmode="url" autocapitalize="none" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="${ph}"><p class="warn" id="w_${k}"></p></div>`;
   $("#app").innerHTML = `<div class="panel"><div class="grid">
     <div class="field wide"><label for="pe_no">Full project number</label><input type="text" id="pe_no" value="${esc(p.fullNo)}" autocapitalize="characters" autocomplete="off" autocorrect="off" spellcheck="false">
@@ -844,7 +873,7 @@ function renderProjectEdit(p, mod){
     <div class="field wide"><label for="f_gasVisitsPlanned">Visits scheduled <span class="unit">as quoted</span></label><input type="text" id="f_gasVisitsPlanned" data-k="gasVisitsPlanned" value="${esc(p.gasVisitsPlanned)}" inputmode="numeric" autocomplete="off" placeholder="e.g. 6">
       <p class="muted small" style="margin:4px 0 0">A guide only: visits show as 1/6, 2/6 and so on. Extra visits can still be added.</p><p class="warn" id="w_gasVisitsPlanned"></p></div>
   </div></div>`:""}
-  <h2>Status</h2><div class="panel"><p class="small">${done?`${What} on this project ${mod==="drit"?"are":"is"} marked completed and hidden from the ongoing list. Nothing has been deleted.`:`Mark ${what} completed to hide the project from the ongoing list. Nothing is deleted and it can be reopened. Other tools are not affected.`}</p>
+  <h2>Status</h2><div class="panel"><p class="small">${done?`${What} on this project ${mod==="gas"?"is":"are"} marked completed and hidden from the ongoing list. Nothing has been deleted.`:`Mark ${what} completed to hide the project from the ongoing list. Nothing is deleted and it can be reopened. Other tools are not affected.`}</p>
     <button class="btn ${done?"":"primary"} block" data-act="toggle-project-done">${done?`Reopen ${what}`:`Mark ${what} completed`}</button></div>`;
   paintProjWarnings();
   $("#pe_no").addEventListener("change", e=>{
@@ -1022,10 +1051,10 @@ function renderRestore(){
   cur={kind:"import"};
   bar("Restore from phone", "#/");
   const lost = lostRecords();
-  if(!lost.projects.length && !lost.visits.length && !lost.drits.length){ $("#app").innerHTML=`<div class="panel empty"><p>Everything saved on this phone is in the database.</p></div>`; return; }
+  if(!lost.projects.length && !lost.visits.length && !lost.drits.length && !lost.records.length){ $("#app").innerHTML=`<div class="panel empty"><p>Everything saved on this phone is in the database.</p></div>`; return; }
   const pName = n => (projects.get(n)||backup.projects[n]||{}).fullNo || n;
   $("#app").innerHTML = `<p class="small">These were saved on this phone but aren't in the database. That usually means the database refused them, for example while access wasn't set up. If someone deleted a visit on another phone, it can also show here.</p>
-    <div class="panel"><ul style="margin:0;padding-left:20px">${lost.projects.map(b=>`<li>Project ${esc(b.fullNo)} ${esc(b.site||"")}</li>`).join("")}${lost.visits.map(b=>`<li>${esc(pName(b.projectNum))} · ${esc(b.visitNo||"?")} visit · ${esc(fmtDate(b.datetime))}</li>`).join("")}${lost.drits.map(b=>`<li>${esc(pName(b.projectNum))} · DRIT test ${esc(b.location||"")} · ${esc(fmtDate(b.date,false))}</li>`).join("")}</ul></div>
+    <div class="panel"><ul style="margin:0;padding-left:20px">${lost.projects.map(b=>`<li>Project ${esc(b.fullNo)} ${esc(b.site||"")}</li>`).join("")}${lost.visits.map(b=>`<li>${esc(pName(b.projectNum))} · ${esc(b.visitNo||"?")} visit · ${esc(fmtDate(b.datetime))}</li>`).join("")}${lost.drits.map(b=>`<li>${esc(pName(b.projectNum))} · DRIT test ${esc(b.location||"")} · ${esc(fmtDate(b.date,false))}</li>`).join("")}${lost.records.map(b=>`<li>${esc(pName(b.projectNum))} · field record ${esc(b.location||"")} · ${esc(fmtDate(b.at))}</li>`).join("")}</ul></div>
     <div class="row" style="margin-top:14px"><button class="btn primary" data-act="do-restore">Restore to database</button><button class="btn" data-act="forget-lost">Clear this list</button></div>`;
 }
 function restoreLost(){
@@ -1033,11 +1062,12 @@ function restoreLost(){
   for(const b of lost.projects){ projects.set(b.id, b); FB.setDoc(FB.doc(fdb,"projects",b.id), {...strip(b,"projects"), updatedAt:FB.serverTimestamp(), updatedBy:user.email}, {merge:true}).catch(e=>{ syncError="Couldn't restore: "+(e.code||e.message); paintStatus(); }); }
   for(const b of lost.visits){ visits.set(b.id, b); FB.setDoc(FB.doc(fdb,"visits",b.id), {...strip(b,"visits"), deleted:false, updatedAt:FB.serverTimestamp(), updatedBy:user.email}, {merge:true}).catch(e=>{ syncError="Couldn't restore: "+(e.code||e.message); paintStatus(); }); }
   for(const b of lost.drits){ drits.set(b.id, b); FB.setDoc(FB.doc(fdb,"drits",b.id), {...strip(b,"drits"), deleted:false, updatedAt:FB.serverTimestamp(), updatedBy:user.email}, {merge:true}).catch(e=>{ dritError="Couldn't restore: "+(e.code||e.message); paintStatus(); }); }
-  toast(`Restoring ${lost.projects.length+lost.visits.length+lost.drits.length} records`); location.hash="#/";
+  for(const b of lost.records){ records.set(b.id, b); FB.setDoc(FB.doc(fdb,"records",b.id), {...strip(b,"records"), deleted:false, updatedAt:FB.serverTimestamp(), updatedBy:user.email}, {merge:true}).catch(e=>{ recError="Couldn't restore: "+(e.code||e.message); paintStatus(); }); }
+  toast(`Restoring ${lost.projects.length+lost.visits.length+lost.drits.length+lost.records.length} records`); location.hash="#/";
 }
 function forgetLost(){
   if(!confirm("Remove these from the list? They won't be restored.")) return;
-  const lost = lostRecords(); lost.projects.forEach(b=>delete backup.projects[b.id]); lost.visits.forEach(b=>delete backup.visits[b.id]); lost.drits.forEach(b=>delete backup.drits[b.id]); saveBackup(); location.hash="#/";
+  const lost = lostRecords(); lost.projects.forEach(b=>delete backup.projects[b.id]); lost.visits.forEach(b=>delete backup.visits[b.id]); lost.drits.forEach(b=>delete backup.drits[b.id]); lost.records.forEach(b=>delete backup.records[b.id]); saveBackup(); location.hash="#/";
 }
 function importLegacy(id){
   const old = legacyVisits().find(v=>v.id===id); if(!old) return;
@@ -1492,11 +1522,13 @@ function dritRemoveRun(runId){
   applyEdit(`runs.${runId}.removed`, true); flush(); route(true);
 }
 async function dritGps(){
-  const d = curDrit(), msg = $("#gps_msg"); if(!d || !msg) return;
+  const d = cur.kind==="rec" ? records.get(cur.recId) : curDrit(), msg = $("#gps_msg"); if(!d || !msg) return;
   if(!window.getGridRef){ msg.textContent = "The location code isn't loaded. Open the app once with signal."; return; }
   msg.className = "small"; msg.textContent = "Finding your position…";
   try{
+    const forId = d.id;
     const g = await getGridRef(acc=>{ const m=$("#gps_msg"); if(m) m.textContent = `Finding your position… ±${acc} m so far`; });
+    if(cur.dritId!==forId && cur.recId!==forId){ toast("Position found, but you'd moved to another page, so it wasn't saved."); return; }
     applyEdit("gridRef", g.gridRef); applyEdit("gps", {lat:g.lat, lon:g.lon, accuracy:g.accuracy, at:g.at}); flush();
     const inp = $("#f_gridRef"); if(inp) inp.value = g.gridRef;
     const m = $("#gps_msg"); if(m){ m.className = "muted small"; m.textContent = `From phone GPS at ${hhmm(new Date(g.at))}, ±${g.accuracy} m.${g.accuracy>15?" That's rough; try again away from buildings and trees.":""}`; }
@@ -1544,6 +1576,8 @@ document.addEventListener("input", e=>{
   applyEdit(k, e.target.value);
   if(cur.kind==="loc" && k==="name"){ const h=$("#bar h1"); if(h) h.textContent=e.target.value||"Unnamed"; }
   if(cur.kind==="drit"){ if(k==="location"){ const h=$("#bar h1"); if(h) h.textContent=e.target.value||"DRIT test"; } paintDrit(); }
+  if(cur.kind==="rec" && k==="location"){ const h=$("#bar h1"); if(h) h.textContent=e.target.value||"New record";
+    const b=$('[data-act="next-rec"]'), n=nextLocName(e.target.value); if(b) b.textContent = "Next record" + (n ? ` (${n})` : ""); }
   paintWarnings(); paintProjWarnings();
 });
 document.addEventListener("change", e=>{
@@ -1551,6 +1585,10 @@ document.addEventListener("change", e=>{
   if((cur.kind==="loc" || cur.kind==="fresh") && k!=="name" && (k in READING_LOD || isNum(e.target.value))){
     const t = tidyReading(k, e.target.value, (curVisit()||{}).instrument);
     if(t!==e.target.value){ e.target.value = t; applyEdit(k, t); paintWarnings(); }
+  }
+  if(cur.kind==="rec" && k.startsWith("values.")){ // ".1" becomes "0.1" in number fields
+    const f = recFieldById(cur.projNum, k.slice(7));
+    if(f && f.type!=="text"){ const t = tidyReading("", e.target.value); if(t!==e.target.value){ e.target.value = t; applyEdit(k, t); } }
   }
   flush();
 });
@@ -1561,12 +1599,12 @@ document.addEventListener("keydown", e=>{
   if(ins[i+1]) ins[i+1].focus(); else e.target.blur();
 });
 document.addEventListener("click", e=>{
-  const chip = e.target.closest(".chip");
+  const chip = e.target.closest(".chip[data-for]");
   if(chip){ const k=chip.dataset.for, inp=$("#f_"+k), val=chip.dataset.chip; inp.value=val; applyEdit(k, val);
     const sk = cur.kind==="loc" && PEAK_STEADY[k], si = sk && $("#f_"+sk);
     if(si){ si.value=val; applyEdit(sk, val); }
     flush(); paintWarnings(); return; }
-  const segBtn = e.target.closest(".seg button");
+  const segBtn = e.target.closest(".seg[data-set] button");
   if(segBtn){ const seg=segBtn.parentElement, k=seg.dataset.set, o=curObj(); if(!o) return;
     let val = (o[k]===segBtn.dataset.val) ? "" : segBtn.dataset.val;
     if(!val && SEG_DEFAULTS[k]) val=SEG_DEFAULTS[k];
@@ -1593,6 +1631,7 @@ document.addEventListener("click", e=>{
   else if(act==="create-project") createProject();
   else if(act==="toggle-project-done"){
     if(cur.mod==="drit"){ applyEdit("dritCompleted", !dritDone(p)); flush(); toast(dritDone(p)?"DRIT tests marked completed":"DRIT tests reopened"); }
+    else if(cur.mod==="rec"){ applyEdit("recCompleted", !recDone(p)); flush(); toast(recDone(p)?"Field records marked completed":"Field records reopened"); }
     else { applyEdit("gasCompleted", !gasDone(p)); flush(); toast(gasDone(p)?"Gas monitoring marked completed":"Gas monitoring reopened"); }
     route(); }
   else if(act==="new-visit") newVisit(p);
@@ -1616,7 +1655,14 @@ document.addEventListener("click", e=>{
   else if(act==="drit-finish") dritFinish(true);
   else if(act==="drit-reopen") dritFinish(false);
   else if(act==="drit-remove-run") dritRemoveRun(btn.dataset.run);
-  else if(act==="drit-gps") dritGps();
+  else if(act==="drit-gps" || act==="rec-gps") dritGps();
+  else if(act==="new-rec") newRecord(p);
+  else if(act==="next-rec"){ const r=records.get(cur.recId); if(r) newRecord(projects.get(r.projectNum), r); }
+  else if(act==="add-rec-field") addRecField(p);
+  else if(act==="quick-rec-field") addRecField(p, btn.dataset.name, btn.dataset.unit, btn.dataset.type);
+  else if(act==="remove-rec-field") removeRecField(p, btn.dataset.fid);
+  else if(act==="rec-type"){ recNewType = btn.dataset.val; document.querySelectorAll('[data-act="rec-type"]').forEach(b=>b.setAttribute("aria-pressed", String(b.dataset.val===recNewType))); }
+  else if(act==="export-rec") exportRecords(p, btn.dataset.mode);
   else if(act==="export-drit") exportDrit(drits.get(cur.dritId), btn.dataset.mode);
   else if(act==="reset-imported"){ try{ localStorage.removeItem(IMPORTED_KEY); }catch(e){} location.hash="#/import"; }
 });
@@ -1626,6 +1672,11 @@ function slideDone(act){
   if(act==="discard-legacy"){
     try{ localStorage.removeItem(LEGACY_KEY); localStorage.removeItem(IMPORTED_KEY); }catch(e){}
     location.hash = "#/"; toast("Removed visits from the previous version"); return true;
+  }
+  if(act==="del-rec"){
+    const r = records.get(cur.recId); if(!r) return false;
+    r.deleted = true; queueUpdate("records", r.id, "deleted", true); flush(); saveBackup(); records.delete(r.id);
+    location.hash = `#/rp/${r.projectNum}`; toast("Record deleted"); return true;
   }
   if(act==="del-drit"){
     const d = drits.get(cur.dritId); if(!d) return false;
@@ -1668,6 +1719,133 @@ document.addEventListener("keydown", e=>{
   t.classList.add("anim"); setSlide(t, x, max); if(x >= max*0.99 && slideDone(t.parentElement.dataset.slide)===false) resetSlide(t);
 });
 
+/* ---------- Field records ---------- */
+// A simple list: each record is one location with a grid reference and the project's own fields (e.g. pH).
+// The fields belong to the project, so every record on the project has the same columns. Fields can be
+// added at any time; removing one hides it but keeps any values already recorded.
+const REC_QUICK = [{name:"pH", unit:"", type:"number"}, {name:"Conductivity", unit:"µS/cm", type:"number"}, {name:"Temperature", unit:"°C", type:"number"}, {name:"Notes", unit:"", type:"text"}];
+let recNewType = "number", recFieldsShown = "";
+function projRecords(num){ return [...records.values()].filter(r=>r.projectNum===num).sort((a,b)=>String(a.at).localeCompare(String(b.at)) || (a.created||0)-(b.created||0)); }
+function recFields(p){ return Object.entries((p&&p.recFields)||{}).filter(([,f])=>f && !f.removed).map(([id,f])=>({id,...f})).sort((a,b)=>(a.order||0)-(b.order||0)); }
+function recFieldById(num, fid){ const p = projects.get(num), f = p && p.recFields && p.recFields[fid]; return f ? {id:fid, ...f} : null; }
+function recFieldSig(){ const r = records.get(cur.recId), p = r && projects.get(r.projectNum); return JSON.stringify(recFields(p).map(f=>[f.id,f.name,f.unit,f.type])); }
+function fieldLabel(f){ return f.name + (f.unit ? ` (${f.unit})` : ""); }
+// "S1" -> "S2", "TP09" -> "TP10". Anything without a number at the end is left blank.
+function nextLocName(s){ const m = String(s||"").match(/^(.*?)(\d+)$/); if(!m) return ""; const n = String(+m[2]+1); return m[1] + (m[2].length>n.length ? n.padStart(m[2].length,"0") : n); }
+
+function renderRecProject(p){
+  cur={kind:"rproject", projNum:p.id, mod:"rec"};
+  setLastMod("rec");
+  bar(p.fullNo, "#/rec", "rec");
+  const rs = projRecords(p.id).slice().reverse(), fs = recFields(p);
+  let h = projSummaryHTML(p, "rec");
+  if(recError) h += `<p class="notice err-notice">${esc(recError)}</p>`;
+  let list = `<h2>Records</h2>`;
+  list += rs.length ? `<div class="list">${rs.map(r=>{
+      const vals = fs.map(f=>filled((r.values||{})[f.id]) ? `${f.name} ${r.values[f.id]}${f.unit&&f.type!=="text"?" "+f.unit:""}` : "").filter(Boolean).join(" · ");
+      return `<a class="item" href="#/r/${r.id}"><span class="tag">${esc(r.location||"?")}</span><div class="main"><div class="title">${esc(vals||"No readings yet")}</div>
+        <div class="sub">${esc(fmtDate(r.at))}${filled(r.gridRef)?` · ${esc(r.gridRef)}`:` · <span style="color:var(--warn)">no grid ref</span>`}</div></div><span class="chev">›</span></a>`; }).join("")}</div>`
+    : `<div class="panel empty"><p class="muted">No records yet.</p></div>`;
+  const have = new Set(fs.map(f=>f.name.toLowerCase()));
+  const quick = REC_QUICK.filter(q=>!have.has(q.name.toLowerCase()));
+  const fieldsBlock = `<h2>Fields</h2><div class="panel">
+    <p class="small" style="margin:0 0 8px">Every record has <b>Location</b> and <b>Grid reference</b>${fs.length?", plus:":"."}</p>
+    ${fs.length?`<div class="list" style="margin-bottom:10px">${fs.map(f=>`<div class="item" style="min-height:52px"><div class="main"><div class="title">${esc(fieldLabel(f))}</div><div class="sub">${f.type==="text"?"Text":"Number"}</div></div><button class="btn small-btn" data-act="remove-rec-field" data-fid="${esc(f.id)}" aria-label="Remove ${esc(f.name)}">Remove</button></div>`).join("")}</div>`:""}
+    ${quick.length?`<p class="muted small" style="margin:0 0 4px">Quick add</p><div class="chips" style="margin:0 0 12px">${quick.map(q=>`<button type="button" class="chip" style="cursor:pointer" data-act="quick-rec-field" data-name="${esc(q.name)}" data-unit="${esc(q.unit)}" data-type="${q.type}">+ ${esc(q.name)}${q.unit?` (${esc(q.unit)})`:""}</button>`).join("")}</div>`:""}
+    <div class="grid">
+      <div class="field"><label for="rf_name">New field</label><input type="text" id="rf_name" autocomplete="off" placeholder="e.g. Redox"></div>
+      <div class="field"><label for="rf_unit">Unit <span class="unit">optional</span></label><input type="text" id="rf_unit" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="e.g. mV"></div>
+      <div class="field wide"><div class="seg" role="group"><button type="button" data-act="rec-type" data-val="number" aria-pressed="${recNewType==="number"}">Number</button><button type="button" data-act="rec-type" data-val="text" aria-pressed="${recNewType==="text"}">Text</button></div></div>
+      <div class="field wide"><button class="btn hv block" data-act="add-rec-field">Add field</button><p class="warn" id="rf_err"></p></div>
+    </div>
+    <p class="muted small" style="margin:8px 0 0">Fields belong to this project, so every record gets the same columns, including ones already taken. Removing a field hides it; values already recorded are kept and come back if you add a field with the same name.</p></div>`;
+  const newBtn = `<div style="margin:14px 0 4px"><button class="btn primary block" data-act="new-rec">New record</button></div>`;
+  // A new project shows its fields first, so they're set up before the first record.
+  h += fs.length ? newBtn + list + fieldsBlock : fieldsBlock + newBtn + list;
+  h += `<h2>Spreadsheet</h2><div class="panel"><p class="small"><strong>Excel list of all records</strong></p>
+    <p class="muted small">One row per record: location, grid reference, date and time, who recorded it, then each field. GPS position and accuracy are added at the end.</p>${emailBlock("export-rec")}</div>`;
+  h += switchHTML(p, "rec");
+  $("#app").innerHTML = h;
+  bindEmailTo();
+  const nm = $("#rf_name"), un = $("#rf_unit");
+  [nm, un].forEach(el=>el.addEventListener("keydown", e=>{ if(e.key==="Enter"){ e.preventDefault(); addRecField(p); } }));
+}
+function addRecField(p, name, unit, type){
+  name = String(name ?? ($("#rf_name")||{}).value ?? "").trim(); unit = String(unit ?? ($("#rf_unit")||{}).value ?? "").trim(); type = type || recNewType;
+  const err = $("#rf_err");
+  if(!name){ if(err) err.textContent = "Give the field a name."; return; }
+  if(/^(location|grid ref(erence)?)$/i.test(name)){ if(err) err.textContent = "Every record already has that."; return; }
+  const all = Object.entries(p.recFields||{});
+  if(all.some(([,f])=>!f.removed && f.name.toLowerCase()===name.toLowerCase())){ if(err) err.textContent = `There's already a field called ${name}.`; return; }
+  const order = Math.max(-1, ...all.map(([,f])=>f.order||0)) + 1;
+  const back = all.find(([,f])=>f.removed && f.name.toLowerCase()===name.toLowerCase());
+  p.recFields = p.recFields || {};
+  if(back){ const [id,f] = back; Object.assign(f, {removed:false, unit, type, order}); queueUpdate("projects", p.id, `recFields.${id}`, f); }
+  else { const id = "f"+uid(), f = {name, unit, type, order}; p.recFields[id] = f; queueUpdate("projects", p.id, `recFields.${id}`, f); }
+  markMod(p, "rec"); flush(); toast(`Added ${name}`); route(true);
+}
+function removeRecField(p, fid){
+  const f = p.recFields && p.recFields[fid]; if(!f) return;
+  const used = projRecords(p.id).filter(r=>filled((r.values||{})[fid])).length;
+  if(!confirm(used ? `Remove ${f.name}? ${used} record${used===1?" has a value":"s have values"} for it. They're kept and come back if you add ${f.name} again.` : `Remove ${f.name}?`)) return;
+  f.removed = true; queueUpdate("projects", p.id, `recFields.${fid}.removed`, true); flush(); route(true);
+}
+function newRecord(p, after){
+  if(!p) return;
+  const id = uid();
+  createDoc("records", id, {projectNum:p.id, location: after ? nextLocName(after.location) : "", gridRef:"", gps:null, values:{},
+    at:nowLocal(), by:initials(user.displayName), created:Date.now(), deleted:false});
+  markMod(p, "rec"); flush();
+  location.hash = `#/r/${id}`;
+}
+function renderRecord(r){
+  cur = {kind:"rec", recId:r.id, projNum:r.projectNum, mod:"rec"};
+  const p = projects.get(r.projectNum), fs = recFields(p);
+  recFieldsShown = recFieldSig();
+  bar(r.location || "New record", `#/rp/${r.projectNum}`, "rec");
+  const inp = (k, label, val, extra) => `<div class="field wide"><label for="f_${k.replace(".","_")}">${label}</label><input id="f_${k.replace(".","_")}" data-k="${k}" type="text" value="${esc(val)}" autocomplete="off" autocorrect="off" spellcheck="false" enterkeyhint="next" ${extra||""}></div>`;
+  let h = recError ? `<p class="notice err-notice">${esc(recError)}</p>` : "";
+  h += `<div class="panel"><div class="grid">
+    <div class="field wide"><label>Project</label><p style="margin:0"><span class="tag">${esc(p?p.fullNo:r.projectNum)}</span> ${esc(p&&p.site||"")}</p></div>
+    ${inp("location","Location",r.location,'autocapitalize="characters" placeholder="e.g. S1 or TP03"')}
+    <div class="field wide"><label for="f_gridRef">Grid reference</label><div class="addrow"><input id="f_gridRef" data-k="gridRef" type="text" value="${esc(r.gridRef)}" autocapitalize="characters" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="e.g. TM 44521 61987"><button class="btn hv" data-act="rec-gps">Get</button></div>
+      <p class="muted small" id="gps_msg" style="margin:4px 0 0">${r.gps&&r.gps.accuracy?`From phone GPS at ${esc(hhmm(new Date(r.gps.at)))}, ±${esc(r.gps.accuracy)} m.`:"Stand at the location and tap Get. Uses your location; works without signal but can take up to 20 seconds."}</p></div>
+  </div></div>`;
+  h += `<h2>Readings</h2><div class="panel"><div class="grid">${fs.length ? fs.map(f=>`<div class="field wide"><label for="f_values_${esc(f.id)}">${esc(f.name)}${f.unit?` <span class="unit">${esc(f.unit)}</span>`:""}</label>
+      ${f.type==="text"
+        ? `<textarea id="f_values_${esc(f.id)}" data-k="values.${esc(f.id)}" rows="2" autocomplete="off">${esc((r.values||{})[f.id])}</textarea>`
+        : `<input id="f_values_${esc(f.id)}" data-k="values.${esc(f.id)}" type="text" inputmode="decimal" autocomplete="off" autocorrect="off" spellcheck="false" enterkeyhint="next" value="${esc((r.values||{})[f.id])}">`}</div>`).join("")
+    : `<p class="muted small wide" style="grid-column:1/-1;margin:0">No fields on this project yet. Add them on the <a href="#/rp/${esc(r.projectNum)}">project page</a>, e.g. pH.</p>`}
+  </div></div>`;
+  h += `<h2>Details</h2><div class="panel"><div class="grid">
+    <div class="field"><label for="f_at">Date and time</label><input id="f_at" data-k="at" type="datetime-local" value="${esc(r.at)}"></div>
+    ${inp("by","Recorded by",r.by,'autocapitalize="characters" placeholder="Initials"').replace('field wide','field')}
+  </div></div>`;
+  h += `<div class="row" style="margin-top:14px"><button class="btn primary" data-act="next-rec">Next record${nextLocName(r.location)?` (${esc(nextLocName(r.location))})`:""}</button><a class="btn" href="#/rp/${esc(r.projectNum)}">Done</a></div>`;
+  h += `<h2>Other</h2><div>${sliderHTML("Slide to delete this record","del-rec")}</div>`;
+  $("#app").innerHTML = h;
+  if(!filled(r.location)){ const el = $("#f_location"); if(el) el.focus({preventScroll:true}); }
+}
+function exportRecords(p, mode){
+  if(!window.XLSX){ toast("Spreadsheet export isn't loaded. Open the app once with signal."); return; }
+  flush();
+  const rs = projRecords(p.id), fs = recFields(p);
+  if(!rs.length){ toast("There are no records to export yet."); return; }
+  const head = ["Location","Grid reference","Date / time","Recorded by", ...fs.map(fieldLabel), "Latitude","Longitude","GPS accuracy (m)"];
+  const rows = rs.map(r=>{ const d = new Date(r.at), g = r.gps||{};
+    return [r.location||"", r.gridRef||"", isNaN(d) ? (r.at||"") : d, r.by||"",
+      ...fs.map(f=>{ const v=(r.values||{})[f.id]; return f.type==="text" ? (filled(v)?String(v).trim():"") : cellVal(tidyReading("", v)); }),
+      g.lat ?? "", g.lon ?? "", g.accuracy ?? ""]; });
+  const ws = XLSX.utils.aoa_to_sheet([head, ...rows], {cellDates:true, dateNF:"dd/mm/yyyy hh:mm"});
+  ws["!cols"] = head.map((c,i)=>({wch: i===2 ? 17 : Math.max(10, Math.min(30, c.length+2))}));
+  ws["!autofilter"] = {ref: XLSX.utils.encode_range({s:{r:0,c:0}, e:{r:rows.length, c:head.length-1}})};
+  const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, "Records");
+  const out = XLSX.write(wb, {bookType:"xlsx", type:"array", cellDates:true});
+  const name = [safeName(p.fullNo), safeName(p.site), "field-records", nowLocal().slice(0,10)].filter(filled).join("_")+".xlsx";
+  exportFile(new File([out], name, {type:XLSX_TYPE}), mode, `Field records – ${p.fullNo} ${p.site||""}`.trim(),
+    [`Field records attached: ${name}`, "", `Project: ${p.fullNo}`, `Site: ${p.site||"–"}`, `Records: ${rs.length}`, `Fields: ${["Location","Grid reference",...fs.map(fieldLabel)].join(", ")}`]);
+}
+
 /* ---------- Router ---------- */
 function route(keepScroll){
   if(!user) return renderSignIn();
@@ -1679,11 +1857,13 @@ function route(keepScroll){
   // On opening the app, go straight to the tool used last. The launcher is one tap back.
   if(!route.done && !p.length && dritOn() && lastMod()){ p.push(lastMod()); try{ history.replaceState(null, "", "#/"+lastMod()); }catch(e){} }
   route.done = true;
+  const recWait = () => { bar("Field records", "#/rec", "rec"); $("#app").innerHTML=`<p class="muted" style="text-align:center;padding:40px 0">Loading…</p>`; };
   const dritWait = () => { bar("DRIT tests", "#/", "drit"); $("#app").innerHTML=`<p class="muted" style="text-align:center;padding:40px 0">Loading…</p>`; };
   if(!p.length) dritOn() ? renderLauncher() : renderHome("gas");
   else if(p[0]==="gas") renderHome("gas");
   else if(p[0]==="drit" && dritOn()) renderHome("drit");
-  else if(p[0]==="newproject") renderNewProject(p[1]==="drit" && dritOn() ? "drit" : "gas");
+  else if(p[0]==="rec") renderHome("rec");
+  else if(p[0]==="newproject") renderNewProject(MODS[p[1]] && dritOn() ? p[1] : "gas");
   else if(p[0]==="import") renderImport();
   else if(p[0]==="restore") renderRestore();
   else if(ready && p[0]==="p" && projects.has(p[1])){ const pr=projects.get(p[1]); p[2]==="edit" ? renderProjectEdit(pr, "gas") : renderProject(pr); }
@@ -1695,9 +1875,12 @@ function route(keepScroll){
     else if(p[2]==="details") renderDetails(v);
     else renderVisit(v);
   }
+  else if(ready && p[0]==="rp" && projects.has(p[1])){ const pr=projects.get(p[1]); p[2]==="edit" ? renderProjectEdit(pr, "rec") : loaded.records ? renderRecProject(pr) : recWait(); }
+  else if(ready && p[0]==="r" && records.has(p[1])) renderRecord(records.get(p[1]));
+  else if(ready && p[0]==="r" && !loaded.records) recWait();
   else if(ready && p[0]==="d" && dritOn() && drits.has(p[1])) renderDrit(drits.get(p[1]));
   else if(ready && p[0]==="d" && dritOn() && !loaded.drits) dritWait();
-  else if(!ready && ["p","dp","v","d"].includes(p[0])){ bar("Loading", "#/"); $("#app").innerHTML=`<p class="muted" style="text-align:center;padding:40px 0">Loading…</p>`; }
+  else if(!ready && ["p","dp","v","d","rp","r"].includes(p[0])){ bar("Loading", "#/"); $("#app").innerHTML=`<p class="muted" style="text-align:center;padding:40px 0">Loading…</p>`; }
   else dritOn() ? renderLauncher() : renderHome("gas");
   if(keepScroll) window.scrollTo(0,y);
 }
