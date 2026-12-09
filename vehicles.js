@@ -15,12 +15,18 @@
    - journeys/{id}      one per trip: start (mileage, reference, six checks) and return (mileage). Anyone can return
                         a vehicle for someone else. Never deleted.
    - damage/{id}, damagePhotos/{id}, vehConfig/settings  damage reports with photos, and who their emails go to.
-   3.9: vehicles, staff and admins. 4.0: the booking board. 4.1: taking out and returning, exports. 4.2: damage reports. */
+   - vehConfig/admins   the list of admins (besides the built-in owners), changed in the app by any admin.
+   3.9: vehicles, staff and admins. 4.0: the booking board. 4.1: taking out and returning, exports. 4.2: damage
+   reports. 4.3: admin list kept in the app. */
 (function(){
 "use strict";
 
-// Admins can add and edit vehicles and staff. MUST match isAdmin() in firestore.rules.
-const ADMINS = ["peter@geosphere-environmental.co.uk", "tom.powling@geosphere-environmental.co.uk", "petercoynework@gmail.com"];
+// Owners are always admins and can't be removed. MUST match isOwner() in firestore.rules.
+// Other admins are kept in the app (vehConfig/admins). Remove the test gmail when moving to a company account.
+const OWNERS = ["peter@geosphere-environmental.co.uk", "petercoynework@gmail.com"];
+// When the admin list doesn't exist yet, an owner's app creates it with these people (they were admins before 4.3).
+const FIRST_ADMINS = ["tom.powling@geosphere-environmental.co.uk"];
+let adminList = [], adminsKnown = false;
 const TEAMS = ["SI", "Eco", "Admin"];
 const TYPES = ["Pool", "Workboard"];
 const DUE_SOON_DAYS = 30;
@@ -46,7 +52,8 @@ const items = new Map();       // id -> bookable item
 const staff = new Map();       // email -> staff record
 let unsubs = [], started = false;
 let loaded = {items:false, staff:false, state:false, trips:false, damage:false}, pending = {items:false, staff:false};
-let loadError = "";
+let loadError = "";            // last save that failed
+const listenErr = {};          // what -> problem loading it (kept separately, so one part loading fine can't hide another's problem)
 let screen = [];               // current route parts, e.g. ["v","veh_AV25NBK","edit"]
 let draft = null;              // values of the add/edit form while it's open
 
@@ -76,7 +83,7 @@ const BANK_HOLS = {"2026-01-01":"New Year's Day","2026-04-03":"Good Friday","202
 const esc = s => H.esc(s);
 const filled = v => v !== undefined && v !== null && String(v).trim() !== "";
 const me = () => String((H.user()||{}).email||"").toLowerCase();
-const isAdmin = () => ADMINS.includes(me());
+const isAdmin = () => OWNERS.includes(me()) || adminList.includes(me());
 function todayStr(){ const d=new Date(); d.setMinutes(d.getMinutes()-d.getTimezoneOffset()); return d.toISOString().slice(0,10); }
 function fmtDay(s){ if(!s) return ""; const d=new Date(s+"T12:00:00"); return isNaN(d) ? String(s) : d.toLocaleDateString("en-GB",{day:"numeric",month:"short",year:"numeric"}); }
 function daysUntil(s){ if(!s) return null; const a=new Date(s+"T12:00:00"), b=new Date(todayStr()+"T12:00:00"); return isNaN(a) ? null : Math.round((a-b)/86400000); }
@@ -90,30 +97,39 @@ function onScreen(){ return H && H.curKind()==="veh"; }
 function start(){
   if(started) return; started = true;
   const FB = H.FB, db = H.db();
+  const good = what => { delete listenErr[what]; };
   const fail = what => e => {
-    loadError = e && e.code==="permission-denied"
-      ? `The database refused access to ${what}. Publish the latest Firestore rules (4.2 adds damage, damagePhotos and vehConfig). Gas monitoring, DRIT tests and field records aren't affected.`
+    listenErr[what] = e && e.code==="permission-denied"
+      ? `The database refused access to ${what}. Publish the latest Firestore rules. Gas monitoring, DRIT tests and field records aren't affected.`
       : `Vehicles sync problem (${what}): ` + (e && (e.code||e.message));
     loaded.items = loaded.staff = loaded.state = loaded.trips = loaded.damage = true; refresh();
   };
   unsubs.push(FB.onSnapshot(FB.collection(db,"bookItems"), {includeMetadataChanges:true}, snap => {
     items.clear(); snap.forEach(d => items.set(d.id, {...d.data(), id:d.id}));
-    loaded.items = true; pending.items = snap.metadata.hasPendingWrites; loadError = ""; refresh();
+    loaded.items = true; pending.items = snap.metadata.hasPendingWrites; good("vehicles"); refresh();
   }, fail("vehicles")));
   unsubs.push(FB.onSnapshot(FB.collection(db,"staff"), {includeMetadataChanges:true}, snap => {
     staff.clear(); snap.forEach(d => staff.set(d.id, {...d.data(), id:d.id}));
-    loaded.staff = true; pending.staff = snap.metadata.hasPendingWrites; refresh();
+    loaded.staff = true; pending.staff = snap.metadata.hasPendingWrites; good("the staff list"); refresh();
   }, fail("the staff list")));
   unsubs.push(FB.onSnapshot(FB.collection(db,"vehState"), snap => {
-    vstate.clear(); snap.forEach(d => vstate.set(d.id, {...d.data(), id:d.id})); loaded.state = true; refresh();
+    vstate.clear(); snap.forEach(d => vstate.set(d.id, {...d.data(), id:d.id})); loaded.state = true; good("vehicle mileage"); refresh();
   }, fail("vehicle mileage")));
   unsubs.push(FB.onSnapshot(FB.query(FB.collection(db,"journeys"), FB.where("status","==","out")), snap => {
-    openTrips.clear(); snap.forEach(d => openTrips.set(d.id, {...d.data(), id:d.id})); loaded.trips = true; refresh();
+    openTrips.clear(); snap.forEach(d => openTrips.set(d.id, {...d.data(), id:d.id})); loaded.trips = true; good("journeys"); refresh();
   }, fail("journeys")));
   unsubs.push(FB.onSnapshot(FB.query(FB.collection(db,"damage"), FB.where("status","==","open")), snap => {
-    openDamage.clear(); snap.forEach(d => openDamage.set(d.id, {...d.data(), id:d.id})); loaded.damage = true; refresh();
+    openDamage.clear(); snap.forEach(d => openDamage.set(d.id, {...d.data(), id:d.id})); loaded.damage = true; good("damage reports"); refresh();
   }, fail("damage reports")));
   unsubs.push(FB.onSnapshot(FB.doc(db,"vehConfig","settings"), snap => { vconfig = snap.exists() ? snap.data() : {}; refresh(); }, () => {}));
+  unsubs.push(FB.onSnapshot(FB.doc(db,"vehConfig","admins"), snap => {
+    const d = snap.exists() ? snap.data() : null;
+    adminList = d && Array.isArray(d.emails) ? d.emails.map(e => String(e).toLowerCase()) : [];
+    adminsKnown = true;
+    // First time after 4.3: carry over the admins who were built in before.
+    if(!d && !(snap.metadata && snap.metadata.fromCache) && OWNERS.includes(me())) saveAdmins(FIRST_ADMINS, "first list");
+    refresh();
+  }, () => { adminsKnown = true; }));
   watchSoon();
 }
 function stop(){
@@ -122,8 +138,8 @@ function stop(){
   monthUnsub = soonUnsub = null; monthShown = soonFrom = ""; monthLoaded = soonLoaded = false; slotsMonth.clear(); slotsSoon.clear(); slotError = "";
   closeEditor(true); sel = null; lastUndo = null;
   vstate.clear(); openTrips.clear(); stopItemTrips(); tripDraft = null; releaseOffer = null;
-  openDamage.clear(); vconfig = {}; dmgDraft = null; stopItemDamage(); stopReport(); justReported = "";
-  items.clear(); staff.clear(); loaded = {items:false, staff:false, state:false, trips:false, damage:false}; pending = {items:false, staff:false}; loadError = "";
+  openDamage.clear(); vconfig = {}; adminList = []; adminsKnown = false; dmgDraft = null; stopItemDamage(); stopReport(); justReported = "";
+  items.clear(); staff.clear(); loaded = {items:false, staff:false, state:false, trips:false, damage:false}; pending = {items:false, staff:false}; loadError = ""; for(const k in listenErr) delete listenErr[k];
 }
 // Redraw after new data, except on the add/edit form (it would lose what's being typed) or while typing.
 function refresh(){
@@ -220,7 +236,10 @@ function render(keepScroll){
   if(keepScroll) window.scrollTo(0, y);
 }
 function waitHTML(){ return `<p class="muted" style="text-align:center;padding:40px 0">Loading…</p>`; }
-function errHTML(){ return loadError ? `<p class="notice err-notice">${esc(loadError)}</p>` : ""; }
+function errHTML(){
+  const all = [...new Set([...Object.values(listenErr), loadError].filter(Boolean))];
+  return all.map(m => `<p class="notice err-notice">${esc(m)}</p>`).join("");
+}
 const WIP = `<p class="notice" style="border-left-color:var(--warn)"><strong>Work in progress.</strong> Vehicles is being set up and tested. Keep using the Vehicle Board and the log books for now.</p>`;
 
 function renderHome(){
@@ -247,7 +266,7 @@ function renderHome(){
   }
   // Admin section: vehicles, staff, damage email addresses, and the mileage and journey exports.
   if(isAdmin()) h += `<h2>Admin</h2><div class="row"><a class="btn" href="#/veh/new">Add a vehicle</a><a class="btn" href="#/veh/staff">Staff and initials</a></div>`
-    + damageSettingsHTML() + (vs.length ? mileageHTML() : "");
+    + adminsHTML() + damageSettingsHTML() + (vs.length ? mileageHTML() : "");
   app.innerHTML = h;
 }
 
@@ -922,6 +941,39 @@ function markDamageFixed(){
   H.toast("Marked fixed"); refresh();
 }
 
+/* Admins (4.3). The owners below are always admins (so the app can never be left without one); everyone else is
+   in the list kept in vehConfig/admins, which any admin can change from the Admin section. firestore.rules checks
+   the same two things. */
+function adminsHTML(){
+  const list = adminList.slice().sort();
+  const staffOpts = [...staff.values()].filter(p => !p.left && p.id && !OWNERS.includes(p.id) && !list.includes(p.id)).map(p => `<option value="${esc(p.id)}">${esc(p.name||"")}</option>`).join("");
+  return `<div class="panel" style="margin-top:10px"><p style="margin:0 0 6px"><b>Admins</b></p>
+    <p class="muted small" style="margin:0 0 8px">Admins can add and edit vehicles, change staff initials, mark damage fixed, change these settings and use the exports.</p>
+    <div class="list">${OWNERS.map(e => `<div class="item" style="min-height:44px"><div class="main"><div class="title" style="font-size:15px">${esc(whoName(e))}</div><div class="sub">${esc(e)} · built in, can't be removed</div></div></div>`).join("")}
+      ${list.map(e => `<div class="item" style="min-height:44px"><div class="main"><div class="title" style="font-size:15px">${esc(whoName(e))}</div><div class="sub">${esc(e)}</div></div><button class="btn small-btn" data-vact="adm-del" data-email="${esc(e)}">Remove</button></div>`).join("")}</div>
+    <div class="field" style="margin-top:8px"><label for="adm_new">Add an admin <span class="unit">their Geosphere email</span></label>
+      <input type="email" id="adm_new" list="adm_staff" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="name@geosphere-environmental.co.uk"><datalist id="adm_staff">${staffOpts}</datalist></div>
+    <button class="btn small-btn" style="margin-top:8px" data-vact="adm-add">Add admin</button><p class="warn" id="adm_err"></p></div>`;
+}
+function saveAdmins(list, what){
+  const FB = H.FB, emails = [...new Set(list.map(e => String(e).toLowerCase().trim()).filter(Boolean))].filter(e => !OWNERS.includes(e));
+  saved(FB.setDoc(FB.doc(H.db(),"vehConfig","admins"), {emails, updatedAt:FB.serverTimestamp(), updatedBy:me()}, {merge:true}), "the admin list");
+  H.logSave("vehConfig", "admins", {emails, change:what}, "update");
+  adminList = emails; adminsKnown = true; refresh();
+}
+function addAdmin(){
+  if(!isAdmin()) return;
+  const el = document.getElementById("adm_new"), err = document.getElementById("adm_err"), e = String(el.value||"").toLowerCase().trim();
+  if(!/^[^@\s]+@geosphere-environmental\.co\.uk$/.test(e)){ err.textContent = "Enter a Geosphere email address (…@geosphere-environmental.co.uk)."; return; }
+  if(OWNERS.includes(e) || adminList.includes(e)){ err.textContent = "They're already an admin."; return; }
+  saveAdmins([...adminList, e], "added " + e); H.toast(`${whoName(e)} is now an admin`);
+}
+function removeAdmin(e){
+  if(!isAdmin() || OWNERS.includes(e)) return;
+  if(!confirm(e===me() ? "Remove yourself as an admin? You'll lose access to the Admin section." : `Remove ${whoName(e)} as an admin?`)) return;
+  saveAdmins(adminList.filter(x => x!==e), "removed " + e); H.toast("Admin removed");
+}
+
 /* Admin: who damage emails go to. */
 function damageSettingsHTML(){
   return `<div class="panel" style="margin-top:10px"><p style="margin:0 0 6px"><b>Damage report emails</b></p>
@@ -1459,6 +1511,8 @@ document.addEventListener("click", e => {
   else if(act==="dm-zoom") b.classList.toggle("big");
   else if(act==="dm-fixed") markDamageFixed();
   else if(act==="vc-save") saveDamageSettings();
+  else if(act==="adm-add") addAdmin();
+  else if(act==="adm-del") removeAdmin(b.dataset.email);
   else if(act==="dm-mail"){ /* the link opens the email app */ }
   else if(act==="export-trips") exportTrips(b.dataset.mode, b);
   else if(act==="day-range"){ const d = screen[1] && /^\d{4}-/.test(screen[1]) ? screen[1] : todayStr(); openRange(b.dataset.item, d, b); }
