@@ -1,6 +1,6 @@
 {
-  "name": "Gas monitoring field sheet",
-  "short_name": "Gas sheet",
+  "name": "Geosphere",
+  "short_name": "Geosphere",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

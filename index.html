@@ -3,11 +3,11 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Gas monitoring field sheet</title>
+<title>Geosphere</title>
 <meta name="theme-color" content="#F26419">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-title" content="Gas sheet">
+<meta name="apple-mobile-web-app-title" content="Geosphere">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="icon" href="icon-192.png">
@@ -181,6 +181,18 @@ button:focus-visible,a:focus-visible{outline:3px solid var(--hv);outline-offset:
 .links{display:flex;flex-direction:column;gap:8px;margin-top:8px}
 .switch{display:flex;align-items:center;gap:10px;margin-top:22px;padding:12px 14px;border:1px dashed var(--line);border-radius:12px;text-decoration:none;font-weight:650}
 .switch span{flex:1}
+/* Launcher sections and Vehicles */
+details.others{margin-top:22px}
+details.others > summary{font-size:15px;font-weight:700;color:var(--muted);cursor:pointer;padding:8px 2px;list-style-position:inside}
+details.others h3{font-size:13px;font-weight:700;color:var(--muted);margin:12px 2px 6px;text-transform:uppercase;letter-spacing:.06em}
+.teampick .seg button{min-height:52px;font-size:17px}
+.item.faded,.panel.faded{opacity:.55}
+.vitem .title{font-weight:750;overflow-wrap:anywhere}
+.vreg{font-size:14px;font-weight:600;color:var(--muted);white-space:nowrap;font-variant-numeric:tabular-nums}
+.vflags{display:flex;flex-wrap:wrap;gap:4px;margin-top:4px}
+.vitem > .pill{flex:0 0 auto}
+.pill.mute-p{background:var(--field);color:var(--muted);border:1px solid var(--line)}
+.pill.soon-p{background:color-mix(in srgb,var(--hv) 18%,transparent);color:var(--hv-text)}
 </style>
 </head>
 <body>
@@ -192,10 +204,11 @@ button:focus-visible,a:focus-visible{outline:3px solid var(--hv);outline-offset:
 <script src="jszip.min.js"></script>
 <script src="ggt012.js"></script>
 <script src="drit.js"></script>
+<script src="vehicles.js"></script>
 <script src="weather.js"></script>
 <script>
 "use strict";
-const APP_VERSION = "3.8"; // keep in step with CACHE in sw.js
+const APP_VERSION = "3.9"; // keep in step with CACHE in sw.js
 
 /* ---------- Settings ---------- */
 const FIREBASE_CONFIG = {
@@ -310,6 +323,11 @@ function inMod(p, mod){
 }
 function markMod(p, mod){ if(!p || (p.modules && p.modules[mod])) return; p.modules = p.modules||{}; p.modules[mod] = true; queueUpdate("projects", p.id, "modules."+mod, true); }
 const MODS = {gas:{label:"Gas monitoring", home:"#/gas", proj:n=>`#/p/${n}`}, drit:{label:"DRIT tests", home:"#/drit", proj:n=>`#/dp/${n}`}, rec:{label:"Field records", home:"#/rec", proj:n=>`#/rp/${n}`}};
+// Every tool on the launcher, grouped by team. MODS (above) is only the project-based tools.
+// Teams: each person picks one; their team's tools come first and other teams' tools are folded away.
+const TOOLS = [{id:"gas", group:"SI"}, {id:"drit", group:"SI"}, {id:"rec", group:"SI"}, {id:"veh", group:"All"}];
+const TEAMS = ["SI", "Eco", "Admin"];
+const GROUP_TITLES = {All:"Tools for all staff", SI:"SI tools", Eco:"Eco tools", Admin:"Admin tools"};
 function plannedVisits(p){ const n = parseInt(String(p && p.gasVisitsPlanned || "").trim(), 10); return n>0 && n<100 ? n : 0; }
 // A visit's place in the sequence: its visit number if it has one, otherwise its order by date.
 function visitOrdinal(v){ const i = VISIT_NOS.indexOf(v.visitNo); if(i>=0) return i+1; return projVisits(v.projectNum).findIndex(x=>x.id===v.id) + 1; }
@@ -330,6 +348,8 @@ let pendingRemote = {projects:false, visits:false, drits:false, records:false};
 let dritError = "", recError = "";
 function colMap(col){ return col==="projects" ? projects : col==="drits" ? drits : col==="records" ? records : visits; }
 let syncError = "";
+let myStaff = null, staffState = "", pickTeam = false; // this person's staff record (team, initials)
+const myEmail = () => String((user||{}).email||"").toLowerCase();
 let unsubs = [];
 let tokenRetried = false;
 
@@ -347,7 +367,7 @@ function startFirebase(){
     route();
   });
 }
-function stopListeners(){ unsubs.forEach(f=>f()); unsubs=[]; projects.clear(); visits.clear(); drits.clear(); records.clear(); loaded={projects:false,visits:false,drits:false,records:false}; }
+function stopListeners(){ unsubs.forEach(f=>f()); unsubs=[]; myStaff=null; staffState=""; if(window.Vehicles) try{ Vehicles.stop(); }catch(e){} projects.clear(); visits.clear(); drits.clear(); records.clear(); loaded={projects:false,visits:false,drits:false,records:false}; }
 function startListeners(){
   const onErr = async e => {
     if(e && e.code==="permission-denied" && !tokenRetried && user){ tokenRetried = true; try{ await user.getIdToken(true); }catch(_){} stopListeners(); startListeners(); return; }
@@ -377,6 +397,11 @@ function startListeners(){
       : "DRIT test sync problem: " + (e && (e.code||e.message));
     loaded.drits = true; paintStatus(); route(true);
   }));
+  // This person's staff record (team and initials). Its own error, so it can't upset the other tools.
+  unsubs.push(FB.onSnapshot(FB.doc(fdb,"staff",myEmail()), snap => {
+    myStaff = snap.exists() ? snap.data() : null; staffState = "ok";
+    if(cur.kind==="launcher" && !(document.activeElement && document.activeElement.matches && document.activeElement.matches("main input"))) route(true);
+  }, e => { staffState = "error"; console.warn("Staff record not available:", e && (e.code||e.message)); }));
   // Field records also have their own error, for the same reason.
   unsubs.push(FB.onSnapshot(FB.query(FB.collection(fdb,"records"), FB.where("deleted","==",false)), {includeMetadataChanges:true}, snap => {
     records.clear(); snap.forEach(d => records.set(d.id, {...d.data(), id:d.id}));
@@ -538,7 +563,8 @@ function applyEdit(k, value){
 
 /* ---------- Status bar ---------- */
 function bar(title, backHref, mod, backLabel){
-  const lab = mod && dritOn() ? `<small>${esc(MODS[mod].label)}</small>` : "";
+  const modLabel = MODS[mod] ? MODS[mod].label : mod==="veh" ? "Vehicles" : "";
+  const lab = modLabel && dritOn() ? `<small>${esc(modLabel)}</small>` : "";
   $("#bar").innerHTML = (backHref?`<button class="back" data-act="go" data-href="${backHref}" aria-label="Back">‹ ${esc(backLabel||"Back")}</button>`:"")+
     `<div class="ttl">${lab}<h1>${esc(title)}</h1></div><span class="status" id="status" role="status"></span>`;
   paintStatus();
@@ -602,6 +628,7 @@ function refreshForm(){
 }
 function onData(){
   paintStatus();
+  if(cur.kind==="veh") return; // the Vehicles tool redraws itself
   if(!loaded.projects || !loaded.visits) return;
   if(cur.kind==="drit" && !drits.has(cur.dritId)) return route();
   if(cur.kind==="rec" && !records.has(cur.recId)) return route();
@@ -613,10 +640,10 @@ function onData(){
 }
 
 /* ---------- Screens: account ---------- */
-function renderFatal(msg){ $("#bar").innerHTML=`<h1>Gas monitoring</h1>`; $("#app").innerHTML=`<div class="panel"><p>${esc(msg)}</p></div>`; }
+function renderFatal(msg){ $("#bar").innerHTML=`<h1>Geosphere</h1>`; $("#app").innerHTML=`<div class="panel"><p>${esc(msg)}</p></div>`; }
 function renderSignIn(mode="in"){
   cur={kind:"auth"};
-  bar("Gas monitoring");
+  bar("Geosphere");
   const create = mode==="create";
   $("#app").innerHTML = `${navigator.onLine?"":`<p class="notice">You need signal to sign in the first time. After that the app works without it.</p>`}
     <h2>${create?"Create an account":"Sign in"}</h2><div class="panel"><div class="grid">
@@ -674,7 +701,7 @@ async function verifyContinue(){
 let homeSearch = {gas:"", drit:"", rec:""}, showCompleted = {gas:false, drit:false, rec:false};
 const LAST_MOD_KEY = "gasfield.lastModule";
 function setLastMod(m){ try{ localStorage.setItem(LAST_MOD_KEY, m); }catch(e){} }
-function lastMod(){ try{ const m = localStorage.getItem(LAST_MOD_KEY); return MODS[m] ? m : ""; }catch(e){ return ""; } }
+function lastMod(){ try{ const m = localStorage.getItem(LAST_MOD_KEY); return (MODS[m] || m==="veh") ? m : ""; }catch(e){ return ""; } }
 function topNoticesHTML(){
   const standalone = window.matchMedia("(display-mode: standalone)").matches || navigator.standalone;
   let h = "";
@@ -686,12 +713,13 @@ function footerHTML(){ return `<p class="muted small version">Signed in as ${esc
 const ICONS = {
   gas:`<svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 44V22h8v22"/><path d="M14 22h20"/><path d="M24 16c-3-3-3-6 0-9"/><path d="M31 15c-2-2-2-4 0-6"/><path d="M17 15c-2-2-2-4 0-6"/><path d="M10 44h28"/></svg>`,
   drit:`<svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="24" cy="12" rx="18" ry="5"/><ellipse cx="24" cy="12" rx="9" ry="2.5"/><path d="M6 12v16c0 2.8 8 5 18 5s18-2.2 18-5V12"/><path d="M24 36v6"/><path d="M18 40l6 4 6-4"/></svg>`,
+  veh:`<svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 32V16h24v16"/><path d="M28 21h8l7 7v4h-4"/><path d="M28 32h-6"/><path d="M4 32h4"/><circle cx="13" cy="33" r="4"/><circle cx="34" cy="33" r="4"/></svg>`,
   rec:`<svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 4c-6.1 0-11 4.9-11 11 0 8.2 11 19 11 19s11-10.8 11-19c0-6.1-4.9-11-11-11z"/><circle cx="17" cy="15" r="4"/><path d="M33 24h10"/><path d="M33 32h10"/><path d="M27 40h16"/></svg>`
 };
 const DRIT_WIP = `<p class="notice" style="border-left-color:var(--warn)"><strong>Work in progress.</strong> DRIT tests are still being tested. Keep a paper record as backup and check the spreadsheet before using it.</p>`;
 function renderLauncher(){
   cur={kind:"launcher"};
-  bar("Field tools");
+  bar("Geosphere");
   let h = topNoticesHTML();
   const lost = lostRecords(), nLost = lost.projects.length + lost.visits.length + lost.drits.length + lost.records.length;
   if(nLost) h += `<a class="item" href="#/restore" style="border-color:var(--warn);margin-bottom:8px"><div class="main"><div class="title">${nLost} record${nLost===1?"":"s"} saved on this phone ${nLost===1?"isn't":"aren't"} in the database</div><div class="sub">Tap to restore them.</div></div><span class="chev">›</span></a>`;
@@ -699,14 +727,48 @@ function renderLauncher(){
   const count = mod => ready ? [...projects.values()].filter(p=>inMod(p,mod) && !modDone(p,mod)).length : null;
   const nGas = count("gas"), nDrit = loaded.drits ? count("drit") : null, nRec = loaded.records ? count("rec") : null, nRun = [...drits.values()].filter(isRunning).length;
   const plural = (n, w) => n===null ? "Loading…" : `${n} ongoing ${w}${n===1?"":"s"}`;
-  h += `<h2>Choose a tool</h2><div class="tiles">
-    <a class="tile" href="#/gas">${ICONS.gas}<div class="main"><div class="title">Gas monitoring</div><div class="sub">Gas and groundwater monitoring visits · ${plural(nGas,"project")}</div></div><span class="chev">›</span></a>
-    <a class="tile" href="#/drit">${ICONS.drit}<div class="main"><div class="title">DRIT tests <span class="pill warn-p">WIP</span></div><div class="sub">Double ring infiltrometer · ${nRun?`<b style="color:var(--hv-text)">${nRun} running</b> · `:""}${plural(nDrit,"project")}</div></div><span class="chev">›</span></a>
-    <a class="tile" href="#/rec">${ICONS.rec}<div class="main"><div class="title">Field records</div><div class="sub">Location, grid reference and your own readings, as an Excel list · ${plural(nRec,"project")}</div></div><span class="chev">›</span></a>
-  </div>`;
-  h += `<p class="muted small" style="margin-top:12px">Projects are shared between tools. Each tool keeps its own records and its own completed list.</p>`;
-  h += footerHTML();
+  let vehSub = "Book, take out and return pool vehicles"; try{ const s = window.Vehicles && Vehicles.summary(); if(s) vehSub += " · " + s; }catch(e){}
+  const tiles = {
+    gas:`<a class="tile" href="#/gas">${ICONS.gas}<div class="main"><div class="title">Gas monitoring</div><div class="sub">Gas and groundwater monitoring visits · ${plural(nGas,"project")}</div></div><span class="chev">›</span></a>`,
+    drit:`<a class="tile" href="#/drit">${ICONS.drit}<div class="main"><div class="title">DRIT tests <span class="pill warn-p">WIP</span></div><div class="sub">Double ring infiltrometer · ${nRun?`<b style="color:var(--hv-text)">${nRun} running</b> · `:""}${plural(nDrit,"project")}</div></div><span class="chev">›</span></a>`,
+    rec:`<a class="tile" href="#/rec">${ICONS.rec}<div class="main"><div class="title">Field records</div><div class="sub">Location, grid reference and your own readings, as an Excel list · ${plural(nRec,"project")}</div></div><span class="chev">›</span></a>`,
+    veh:`<a class="tile" href="#/veh">${ICONS.veh}<div class="main"><div class="title">Vehicles <span class="pill warn-p">WIP</span></div><div class="sub">${esc(vehSub)}</div></div><span class="chev">›</span></a>`
+  };
+  const team = myStaff && TEAMS.includes(myStaff.team) ? myStaff.team : "";
+  if(staffState==="ok" && (!team || pickTeam)) h += teamPickHTML(team);
+  const groupHTML = g => TOOLS.filter(t=>t.group===g).map(t=>tiles[t.id]).join("");
+  const siNote = `<p class="muted small" style="margin-top:12px">Projects are shared between the SI tools. Each tool keeps its own records and its own completed list.</p>`;
+  if(!team){
+    // No team picked yet: everything, open.
+    for(const g of ["SI","All"]) h += `<h2>${GROUP_TITLES[g]}</h2><div class="tiles">${groupHTML(g)}</div>` + (g==="SI" ? siNote : "");
+  } else {
+    for(const g of [team, "All"]){ const t = groupHTML(g); if(t) h += `<h2>${GROUP_TITLES[g]}</h2><div class="tiles">${t}</div>` + (g==="SI" ? siNote : ""); }
+    const others = TEAMS.filter(g=>g!==team && groupHTML(g));
+    if(others.length) h += `<details class="others"><summary>Other teams' tools</summary>${others.map(g=>`<h3>${GROUP_TITLES[g]}</h3><div class="tiles">${groupHTML(g)}</div>`).join("")}</details>`;
+  }
+  h += `<p class="muted small version">${team ? `Team: ${esc(team)} · <button class="linkbtn" data-act="change-team">Change</button><br>` : ""}Signed in as ${esc(user.displayName||user.email)} · <button class="linkbtn" data-act="sign-out">Sign out</button><br>Version ${APP_VERSION}</p>`;
   $("#app").innerHTML = h;
+}
+function teamPickHTML(team){
+  return `<div class="panel teampick" style="margin-bottom:6px"><p style="margin:0 0 8px"><strong>${team ? "Change your team" : "Which team are you in?"}</strong></p>
+    <p class="muted small">Your team's tools are shown first. Everything else is still there under "Other teams' tools".</p>
+    <div class="seg" role="group">${TEAMS.map(t=>`<button type="button" data-act="set-team" data-team="${t}" aria-pressed="${t===team}">${t}</button>`).join("")}</div></div>`;
+}
+function setTeam(t){
+  if(!TEAMS.includes(t)) return;
+  const email = myEmail(), first = !myStaff;
+  const fields = first ? {email, name:user.displayName||"", initials:initials(user.displayName), team:t, left:false} : {team:t};
+  const stamp = first ? {createdAt:FB.serverTimestamp(), createdBy:email} : {};
+  FB.setDoc(FB.doc(fdb,"staff",email), {...fields, ...stamp, updatedAt:FB.serverTimestamp(), updatedBy:email}, {merge:true})
+    .catch(e => toast("Couldn't save your team: " + (e.code||e.message), 5000));
+  logSave("staff", email, fields, first ? "create" : "update");
+  myStaff = {...(myStaff||{}), ...fields}; pickTeam = false;
+  toast(`Team set to ${t}`); route(true);
+}
+function renderVehicles(parts){
+  if(!window.Vehicles){ cur={kind:"vehmissing"}; bar("Vehicles", "#/", null, "Tools"); $("#app").innerHTML=`<div class="panel"><p>The Vehicles tool didn't load. Open the app once with signal, then try again.</p></div>`; return; }
+  try{ Vehicles.route(parts); }
+  catch(e){ console.error(e); cur={kind:"vehmissing"}; bar("Vehicles", "#/", null, "Tools"); $("#app").innerHTML=`<div class="panel"><p class="warn">Something went wrong in the Vehicles tool: ${esc(e.message||e)}</p><p class="muted small">The other tools aren't affected.</p></div>`; }
 }
 function renderHome(mod){
   mod = mod || "gas";
@@ -1625,6 +1687,8 @@ document.addEventListener("click", e=>{
   else if(act==="show-signin") renderSignIn("in");
   else if(act==="verify-continue") verifyContinue();
   else if(act==="verify-resend"){ FB.sendEmailVerification(user, {url: location.href.split("#")[0]}).then(()=>toast("Sent again. Check your inbox.")).catch(authError); }
+  else if(act==="set-team") setTeam(btn.dataset.team);
+  else if(act==="change-team"){ pickTeam = !pickTeam; route(true); }
   else if(act==="sign-out"){ flush(); FB.signOut(auth); location.hash="#/"; }
   else if(act==="toggle-finished-tests"){ showFinishedTests=!showFinishedTests; route(true); }
   else if(act==="toggle-completed"){ const m=cur.mod||"gas"; showCompleted[m]=!showCompleted[m]; $("#plist").innerHTML=projectListHTML(m); }
@@ -1863,6 +1927,7 @@ function route(keepScroll){
   else if(p[0]==="gas") renderHome("gas");
   else if(p[0]==="drit" && dritOn()) renderHome("drit");
   else if(p[0]==="rec") renderHome("rec");
+  else if(p[0]==="veh") renderVehicles(p.slice(1));
   else if(p[0]==="newproject") renderNewProject(MODS[p[1]] && dritOn() ? p[1] : "gas");
   else if(p[0]==="import") renderImport();
   else if(p[0]==="restore") renderRestore();
@@ -1887,6 +1952,9 @@ function route(keepScroll){
 window.addEventListener("hashchange", ()=>route());
 
 /* ---------- Start ---------- */
+// Lend the Vehicles tool what it needs. Anything going wrong in there stays in there.
+if(window.Vehicles){ try{ Vehicles.init({FB:window.FB, db:()=>fdb, user:()=>user, bar, toast, esc, uid, logSave, setLastMod,
+  setCur:c=>{ cur=c; }, curKind:()=>cur.kind}); }catch(e){ console.warn("Vehicles tool not started:", e); } }
 startFirebase();
 if("serviceWorker" in navigator && location.protocol==="https:"){
   window.addEventListener("load", async ()=>{
