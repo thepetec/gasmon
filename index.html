@@ -208,7 +208,7 @@ details.others h3{font-size:13px;font-weight:700;color:var(--muted);margin:12px 
 <script src="weather.js"></script>
 <script>
 "use strict";
-const APP_VERSION = "4.0"; // keep in step with CACHE in sw.js
+const APP_VERSION = "4.1"; // keep in step with CACHE in sw.js
 
 /* ---------- Settings ---------- */
 const FIREBASE_CONFIG = {
@@ -1954,7 +1954,7 @@ window.addEventListener("hashchange", ()=>route());
 /* ---------- Start ---------- */
 // Lend the Vehicles tool what it needs. Anything going wrong in there stays in there.
 if(window.Vehicles){ try{ Vehicles.init({FB:window.FB, db:()=>fdb, user:()=>user, bar, toast, esc, uid, logSave, setLastMod,
-  setCur:c=>{ cur=c; }, curKind:()=>cur.kind}); }catch(e){ console.warn("Vehicles tool not started:", e); } }
+  setCur:c=>{ cur=c; }, curKind:()=>cur.kind, exportFile, xlsxType:XLSX_TYPE, projects:()=>[...projects.values()]}); }catch(e){ console.warn("Vehicles tool not started:", e); } }
 startFirebase();
 if("serviceWorker" in navigator && location.protocol==="https:"){
   window.addEventListener("load", async ()=>{
