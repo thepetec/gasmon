@@ -245,8 +245,9 @@ function renderHome(){
       ${isAdmin() && !pending.items ? `<button class="btn hv block" data-vact="seed">Add the current fleet (${STARTING_FLEET.length} vehicles)</button>
       <p class="muted small" style="margin:8px 0 0">The six vehicles on the Vehicle Board, plus the two Movanos and the Hilux as Workboard vehicles. You can change any of them afterwards.</p>` : ""}</div>`;
   }
-  if(vs.length) h += mileageHTML();
-  if(isAdmin()) h += `<h2>Admin</h2><div class="row"><a class="btn" href="#/veh/new">Add a vehicle</a><a class="btn" href="#/veh/staff">Staff and initials</a></div>` + damageSettingsHTML();
+  // Admin section: vehicles, staff, damage email addresses, and the mileage and journey exports.
+  if(isAdmin()) h += `<h2>Admin</h2><div class="row"><a class="btn" href="#/veh/new">Add a vehicle</a><a class="btn" href="#/veh/staff">Staff and initials</a></div>`
+    + damageSettingsHTML() + (vs.length ? mileageHTML() : "");
   app.innerHTML = h;
 }
 
@@ -1347,10 +1348,10 @@ function fixProblem(itemId, pid){
 
 /* Mileage export: the latest mileage of each vehicle, as a spreadsheet (the list is also in the email text). */
 function mileageHTML(){
-  return `<h2>Mileage and journeys</h2><div class="panel"><p style="margin:0 0 4px"><b>Latest mileage</b></p><p class="muted small" style="margin:0 0 8px">The latest mileage of every vehicle (pool and Workboard), as recorded in the app, for the monthly mileage return.</p>
+  return `<h2>Mileage and journeys <span class="muted small" style="font-weight:600">(admins)</span></h2><div class="panel"><p style="margin:0 0 4px"><b>Latest mileage</b></p><p class="muted small" style="margin:0 0 8px">The latest mileage of every vehicle (pool and Workboard), as recorded in the app, for the monthly mileage return.</p>
     <div class="row"><button class="btn small-btn" data-vact="export-miles" data-mode="download">Download mileage</button><button class="btn small-btn" data-vact="export-miles" data-mode="email">Email mileage</button></div>
   </div>
-    <div class="panel" style="margin-top:10px"><p style="margin:0 0 4px"><b>Journey records</b></p><p class="muted small" style="margin:0 0 8px">Every trip that started between two dates, with drivers, references, mileages, gaps and check problems.</p>
+    <div class="panel" style="margin-top:10px"><p style="margin:0 0 4px"><b>Journey records</b></p><p class="muted small" style="margin:0 0 8px">Every trip that started between two dates, with drivers, references, mileages, gaps and the six vehicle checks.</p>
     <div class="rgdates"><div class="field"><label for="vj_from">From</label><input type="date" id="vj_from" value="${esc(tripRange ? tripRange.from : todayStr().slice(0,8)+"01")}"></div>
       <div class="field"><label for="vj_to">To</label><input type="date" id="vj_to" value="${esc(tripRange ? tripRange.to : todayStr())}"></div></div>
     <div class="row" style="margin-top:8px"><button class="btn small-btn" data-vact="export-trips" data-mode="download">Download journeys</button><button class="btn small-btn" data-vact="export-trips" data-mode="email">Email journeys</button></div><p class="warn" id="vj_err"></p></div>
@@ -1380,13 +1381,15 @@ async function exportTrips(mode, btn){
   if(!trips.length) return fail(`No journeys started between ${fmtDay(from)} and ${fmtDay(to)}.`);
   const dt = iso => { const d = iso ? new Date(iso) : null; return d && !isNaN(d) ? d : ""; };
   const head = ["Taken out", "Vehicle", "Registration", "Driver", "Initials", "Project / reference", "Start mileage", "End mileage", "Miles",
-    "Miles not recorded before this trip", "Returned", "Returned by", "Return note", "Check problems"];
+    "Miles not recorded before this trip", "Returned", "Returned by", "Return note", ...CHECKS.map(([,l]) => `Check: ${l}`), "Check problem details"];
   const rows = trips.map(j => [dt(j.startAt), j.name||"", j.reg||"", whoName(j.by), j.initials||"", j.ref||"", j.startMiles ?? "",
     j.status==="returned" ? (j.endMiles ?? "") : "Still out", j.status==="returned" ? (j.miles ?? "") : "",
     filled(j.gap) && j.gap!==0 ? j.gap : "", dt(j.endAt), j.returnedBy ? whoName(j.returnedBy) : "", j.returnNote||"",
+    ...CHECKS.map(([k]) => { const c = (j.checks||{})[k], p = (j.problems||[]).find(x => x.check===k);
+      return c==="problem" ? (p && p.safe===false ? "Problem (NOT safe)" : "Problem") : c==="ok" ? "OK" : ""; }),
     (j.problems||[]).map(p => `${CHECK_NAMES[p.check]||p.check}: ${p.note}${p.safe===false ? " (NOT safe to drive)" : ""}`).join("; ")]);
   const ws = XLSX.utils.aoa_to_sheet([head, ...rows], {cellDates:true, dateNF:"dd/mm/yyyy hh:mm"});
-  ws["!cols"] = [{wch:17},{wch:22},{wch:11},{wch:18},{wch:8},{wch:28},{wch:12},{wch:12},{wch:8},{wch:14},{wch:17},{wch:18},{wch:28},{wch:40}];
+  ws["!cols"] = [{wch:17},{wch:22},{wch:11},{wch:18},{wch:8},{wch:28},{wch:12},{wch:12},{wch:8},{wch:14},{wch:17},{wch:18},{wch:28}, ...CHECKS.map(() => ({wch:12})), {wch:40}];
   ws["!autofilter"] = {ref: XLSX.utils.encode_range({s:{r:0,c:0}, e:{r:rows.length, c:head.length-1}})};
   const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, "Journeys");
   const out = XLSX.write(wb, {bookType:"xlsx", type:"array", cellDates:true});
@@ -1395,7 +1398,7 @@ async function exportTrips(mode, btn){
   if(r.cached) H.toast("No signal: this may not include the latest journeys.", 5000);
   H.exportFile(new File([out], name, {type:H.xlsxType}), mode, `Vehicle journeys – ${fmtDay(from)} to ${fmtDay(to)}`,
     [`Vehicle journeys from ${fmtDay(from)} to ${fmtDay(to)} attached: ${name}`, "", `Journeys: ${trips.length}`, `Miles (returned trips): ${miles(total)}`,
-     `Still out: ${trips.filter(j=>j.status!=="returned").length}`]);
+     `Still out: ${trips.filter(j=>j.status!=="returned").length}`, `Trips with a check problem: ${trips.filter(j=>(j.problems||[]).length).length}`]);
 }
 function exportMileage(mode){
   if(!window.XLSX){ H.toast("Spreadsheet export isn't loaded. Open the app once with signal."); return; }
