@@ -909,7 +909,7 @@ function tripBlockHTML(it){
     h += out.map(j => `<div class="panel" style="margin-top:12px;border-color:var(--hv)"><p style="margin:0 0 8px"><b>Out with ${esc(j.initials||whoName(j.by))}</b> since ${esc(fmtWhen(j.startAt))}${j.ref?` · ${esc(j.ref)}`:""}<br><span class="muted small">Start mileage ${esc(miles(j.startMiles))}</span></p>
       <a class="btn hv block" href="#/veh/ret/${esc(j.id)}">${j.by===me() ? "Return it" : `Return it for ${esc(j.initials||whoName(j.by))}`}</a></div>`).join("");
     if(out.length>1) h += `<p class="notice err-notice small">This vehicle has been taken out twice (probably by two phones without signal). Return the trip that has finished.</p>`;
-  } else if(it.type!=="Workboard" && it.active!==false){
+  } else if(it.active!==false){ // Workboard vehicles too: they aren't booked here, but every trip is recorded
     h += `<div style="margin-top:12px"><a class="btn hv block" href="#/veh/out/${esc(it.id)}">Take out</a></div>`;
   }
   const ps = openProblems(it.id);
@@ -954,6 +954,7 @@ function renderOut(id){
   const unsafe = openProblems(id).filter(p=>p.safe===false);
   if(unsafe.length) h += `<p class="notice err-notice"><b>Reported not safe to drive:</b> ${esc(unsafe.map(p=>`${CHECK_NAMES[p.check]||p.check}: ${p.note}`).join("; "))}</p>`;
   if(ppl.length && !ppl.includes(mine)) h += `<p class="notice">Booked by <b>${esc(ppl.join("/"))}</b> this ${esc(SLOT_NAMES[sl].toLowerCase())}. Check with them before taking it.</p>`;
+  else if(v.type==="Workboard") h += `<p class="muted small" style="margin:0 2px 10px">Workboard vehicle: book it on the Workboard as usual. The trip and mileage are recorded here.</p>`;
   else if(!ppl.length && bookable(v, t)) h += `<p class="muted small" style="margin:0 2px 10px">Not booked this ${esc(SLOT_NAMES[sl].toLowerCase())}: taking it out books it for you (${esc(mine)}).</p>`;
   const projOpts = (H.projects()||[]).filter(p=>p && p.fullNo).slice(0,400).map(p=>`<option value="${esc(p.fullNo)}${p.site?` ${esc(p.site)}`:""}"></option>`).join("");
   h += `<div class="panel"><div class="grid">
@@ -1094,13 +1095,13 @@ function fixProblem(itemId, pid){
 
 /* Mileage export: the latest mileage of each vehicle, as a spreadsheet (the list is also in the email text). */
 function mileageHTML(){
-  return `<h2>Mileage</h2><div class="panel"><p class="muted small" style="margin:0 0 8px">The latest mileage of every vehicle, as recorded in the app, for the monthly mileage return.</p>
+  return `<h2>Mileage</h2><div class="panel"><p class="muted small" style="margin:0 0 8px">The latest mileage of every vehicle (pool and Workboard), as recorded in the app, for the monthly mileage return.</p>
     <div class="row"><button class="btn small-btn" data-vact="export-miles" data-mode="download">Download mileage</button><button class="btn small-btn" data-vact="export-miles" data-mode="email">Email mileage</button></div>
     <div class="emailstep" id="emailStep" hidden><p><strong>Saved to Downloads.</strong> Open the email, tap the paperclip and attach <strong id="emailFile"></strong>.</p><a class="btn hv block" href="#">Open email</a></div></div>`;
 }
 function exportMileage(mode){
   if(!window.XLSX){ H.toast("Spreadsheet export isn't loaded. Open the app once with signal."); return; }
-  const vs = vehicles().filter(v => v.active!==false && v.type!=="Workboard");
+  const vs = vehicles().filter(v => v.active!==false);
   const head = ["Vehicle", "Registration", "Latest mileage", "Reading taken", "Recorded by"];
   const rows = vs.map(v => { const s = stateOf(v.id), d = s.mileageAt ? new Date(s.mileageAt) : null;
     return [v.name||"", v.reg||"", filled(s.mileage) ? Number(s.mileage) : "Not recorded yet", d && !isNaN(d) ? d : "", s.mileageBy ? whoName(s.mileageBy) : ""]; });
