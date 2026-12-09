@@ -208,7 +208,7 @@ details.others h3{font-size:13px;font-weight:700;color:var(--muted);margin:12px 
 <script src="weather.js"></script>
 <script>
 "use strict";
-const APP_VERSION = "3.9"; // keep in step with CACHE in sw.js
+const APP_VERSION = "4.0"; // keep in step with CACHE in sw.js
 
 /* ---------- Settings ---------- */
 const FIREBASE_CONFIG = {
@@ -716,7 +716,6 @@ const ICONS = {
   veh:`<svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 32V16h24v16"/><path d="M28 21h8l7 7v4h-4"/><path d="M28 32h-6"/><path d="M4 32h4"/><circle cx="13" cy="33" r="4"/><circle cx="34" cy="33" r="4"/></svg>`,
   rec:`<svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 4c-6.1 0-11 4.9-11 11 0 8.2 11 19 11 19s11-10.8 11-19c0-6.1-4.9-11-11-11z"/><circle cx="17" cy="15" r="4"/><path d="M33 24h10"/><path d="M33 32h10"/><path d="M27 40h16"/></svg>`
 };
-const DRIT_WIP = `<p class="notice" style="border-left-color:var(--warn)"><strong>Work in progress.</strong> DRIT tests are still being tested. Keep a paper record as backup and check the spreadsheet before using it.</p>`;
 function renderLauncher(){
   cur={kind:"launcher"};
   bar("Geosphere");
@@ -730,7 +729,7 @@ function renderLauncher(){
   let vehSub = "Book, take out and return pool vehicles"; try{ const s = window.Vehicles && Vehicles.summary(); if(s) vehSub += " · " + s; }catch(e){}
   const tiles = {
     gas:`<a class="tile" href="#/gas">${ICONS.gas}<div class="main"><div class="title">Gas monitoring</div><div class="sub">Gas and groundwater monitoring visits · ${plural(nGas,"project")}</div></div><span class="chev">›</span></a>`,
-    drit:`<a class="tile" href="#/drit">${ICONS.drit}<div class="main"><div class="title">DRIT tests <span class="pill warn-p">WIP</span></div><div class="sub">Double ring infiltrometer · ${nRun?`<b style="color:var(--hv-text)">${nRun} running</b> · `:""}${plural(nDrit,"project")}</div></div><span class="chev">›</span></a>`,
+    drit:`<a class="tile" href="#/drit">${ICONS.drit}<div class="main"><div class="title">DRIT tests</div><div class="sub">Double ring infiltrometer · ${nRun?`<b style="color:var(--hv-text)">${nRun} running</b> · `:""}${plural(nDrit,"project")}</div></div><span class="chev">›</span></a>`,
     rec:`<a class="tile" href="#/rec">${ICONS.rec}<div class="main"><div class="title">Field records</div><div class="sub">Location, grid reference and your own readings, as an Excel list · ${plural(nRec,"project")}</div></div><span class="chev">›</span></a>`,
     veh:`<a class="tile" href="#/veh">${ICONS.veh}<div class="main"><div class="title">Vehicles <span class="pill warn-p">WIP</span></div><div class="sub">${esc(vehSub)}</div></div><span class="chev">›</span></a>`
   };
@@ -808,7 +807,7 @@ function projectListHTML(mod){
       <div class="sub">${rs.length} record${rs.length===1?"":"s"}${last?` · last ${esc(fmtDate(last.at,false))}`:""}</div></div><span class="chev">›</span></a>`; };
   const item = mod==="drit" ? dritItem : mod==="rec" ? recItem : gasItem;
   let h = "";
-  if(mod==="drit" && !q){ h += DRIT_WIP + runningListHTML(); if(dritError) h += `<p class="notice err-notice">${esc(dritError)}</p>`; }
+  if(mod==="drit" && !q){ h += runningListHTML(); if(dritError) h += `<p class="notice err-notice">${esc(dritError)}</p>`; }
   if(mod==="rec" && recError) h += `<p class="notice err-notice">${esc(recError)}</p>`;
   const lost = lostRecords(), nLost = lost.projects.length + lost.visits.length + lost.drits.length + lost.records.length;
   if(nLost) h += `<a class="item" href="#/restore" style="border-color:var(--warn);margin-top:8px"><div class="main"><div class="title">${nLost} record${nLost===1?"":"s"} saved on this phone ${nLost===1?"isn't":"aren't"} in the database</div><div class="sub">Tap to restore them.</div></div><span class="chev">›</span></a>`;
@@ -1499,7 +1498,7 @@ function renderDrit(d){
     <div class="field wide"><label for="f_w3w">what3words <span class="unit">optional</span></label><input id="f_w3w" data-k="w3w" type="text" value="${esc(d.w3w)}" autocapitalize="none" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="e.g. keyboard.assembles.myths">
       <p class="muted small" style="margin:4px 0 0" id="w3w_note"></p></div>
   </div></div>`;
-  let h = (dritError ? `<p class="notice err-notice">${esc(dritError)}</p>` : "") + (d.finished ? "" : `<p class="muted small" style="margin:0 2px 10px"><span class="pill warn-p">WIP</span> DRIT tests are still being tested. Keep a paper record as backup.</p>`) + stripHTML(d);
+  let h = (dritError ? `<p class="notice err-notice">${esc(dritError)}</p>` : "") + stripHTML(d);
   const runsBlock = `<div class="ctrl" id="drit_ctrl">${ctrlHTML(d)}</div>
     ${rs.length?`<h2>Fills</h2><div class="runs">${rs.map((r,i)=>runCardHTML(d, r, i===rs.length-1, open && i===rs.length-1)).join("")}</div>`:""}`;
   h += rs.length ? runsBlock + details : details + `<h2>Fills</h2>` + runsBlock;
@@ -1917,6 +1916,7 @@ function route(keepScroll){
   const y = window.scrollY;
   const p = (location.hash.slice(1)||"/").split("/").filter(Boolean);
   if(!keepScroll) window.scrollTo(0,0);
+  document.body.classList.remove("vwide"); // only the vehicle booking board uses the full width
   const ready = loaded.projects && loaded.visits;
   // On opening the app, go straight to the tool used last. The launcher is one tap back.
   if(!route.done && !p.length && dritOn() && lastMod()){ p.push(lastMod()); try{ history.replaceState(null, "", "#/"+lastMod()); }catch(e){} }
