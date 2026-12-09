@@ -14,7 +14,8 @@
    - vehState/{itemId}  latest mileage, who has the vehicle out, and open problems from the checks. Anyone can write.
    - journeys/{id}      one per trip: start (mileage, reference, six checks) and return (mileage). Anyone can return
                         a vehicle for someone else. Never deleted.
-   3.9: vehicles, staff and admins. 4.0: the booking board. 4.1: taking out and returning, mileage export. */
+   - damage/{id}, damagePhotos/{id}, vehConfig/settings  damage reports with photos, and who their emails go to.
+   3.9: vehicles, staff and admins. 4.0: the booking board. 4.1: taking out and returning, exports. 4.2: damage reports. */
 (function(){
 "use strict";
 
@@ -44,7 +45,7 @@ let H = null;                  // what index.html lends us
 const items = new Map();       // id -> bookable item
 const staff = new Map();       // email -> staff record
 let unsubs = [], started = false;
-let loaded = {items:false, staff:false, state:false, trips:false}, pending = {items:false, staff:false};
+let loaded = {items:false, staff:false, state:false, trips:false, damage:false}, pending = {items:false, staff:false};
 let loadError = "";
 let screen = [];               // current route parts, e.g. ["v","veh_AV25NBK","edit"]
 let draft = null;              // values of the add/edit form while it's open
@@ -91,9 +92,9 @@ function start(){
   const FB = H.FB, db = H.db();
   const fail = what => e => {
     loadError = e && e.code==="permission-denied"
-      ? `The database refused access to ${what}. Publish the latest Firestore rules (4.1 adds vehState and journeys). Gas monitoring, DRIT tests and field records aren't affected.`
+      ? `The database refused access to ${what}. Publish the latest Firestore rules (4.2 adds damage, damagePhotos and vehConfig). Gas monitoring, DRIT tests and field records aren't affected.`
       : `Vehicles sync problem (${what}): ` + (e && (e.code||e.message));
-    loaded.items = loaded.staff = loaded.state = loaded.trips = true; refresh();
+    loaded.items = loaded.staff = loaded.state = loaded.trips = loaded.damage = true; refresh();
   };
   unsubs.push(FB.onSnapshot(FB.collection(db,"bookItems"), {includeMetadataChanges:true}, snap => {
     items.clear(); snap.forEach(d => items.set(d.id, {...d.data(), id:d.id}));
@@ -109,6 +110,10 @@ function start(){
   unsubs.push(FB.onSnapshot(FB.query(FB.collection(db,"journeys"), FB.where("status","==","out")), snap => {
     openTrips.clear(); snap.forEach(d => openTrips.set(d.id, {...d.data(), id:d.id})); loaded.trips = true; refresh();
   }, fail("journeys")));
+  unsubs.push(FB.onSnapshot(FB.query(FB.collection(db,"damage"), FB.where("status","==","open")), snap => {
+    openDamage.clear(); snap.forEach(d => openDamage.set(d.id, {...d.data(), id:d.id})); loaded.damage = true; refresh();
+  }, fail("damage reports")));
+  unsubs.push(FB.onSnapshot(FB.doc(db,"vehConfig","settings"), snap => { vconfig = snap.exists() ? snap.data() : {}; refresh(); }, () => {}));
   watchSoon();
 }
 function stop(){
@@ -117,7 +122,8 @@ function stop(){
   monthUnsub = soonUnsub = null; monthShown = soonFrom = ""; monthLoaded = soonLoaded = false; slotsMonth.clear(); slotsSoon.clear(); slotError = "";
   closeEditor(true); sel = null; lastUndo = null;
   vstate.clear(); openTrips.clear(); stopItemTrips(); tripDraft = null; releaseOffer = null;
-  items.clear(); staff.clear(); loaded = {items:false, staff:false, state:false, trips:false}; pending = {items:false, staff:false}; loadError = "";
+  openDamage.clear(); vconfig = {}; dmgDraft = null; stopItemDamage(); stopReport(); justReported = "";
+  items.clear(); staff.clear(); loaded = {items:false, staff:false, state:false, trips:false, damage:false}; pending = {items:false, staff:false}; loadError = "";
 }
 // Redraw after new data, except on the add/edit form (it would lose what's being typed) or while typing.
 function refresh(){
@@ -126,6 +132,7 @@ function refresh(){
   refreshWaiting = false;
   if((screen[0]==="new" || screen[2]==="edit") && draft) return; // form already showing
   if((screen[0]==="out" || screen[0]==="ret") && tripDraft && !releaseOffer){ readTrip(); }   // keep what's typed, redraw warnings
+  if(screen[0]==="damage" && screen[1]==="new" && dmgDraft) readDamage();
   render(true);
 }
 function saved(p, what){
@@ -163,7 +170,7 @@ function dueFlag(label, date){
 }
 function flagsHTML(it){
   const st = statusOf(it); if(st.rank===3) return "";
-  const f = [problemPills(it.id), tripsOut(it.id).length>1 ? `<span class="pill warn-p">Out twice: check</span>` : "", dueFlag("MOT", it.motDue), dueFlag("Service", it.serviceDue)];
+  const f = [damagePills(it.id), problemPills(it.id), tripsOut(it.id).length>1 ? `<span class="pill warn-p">Out twice: check</span>` : "", dueFlag("MOT", it.motDue), dueFlag("Service", it.serviceDue)];
   if(it.lastResort) f.push(`<span class="pill mute-p">Last resort</span>`);
   return f.filter(Boolean).join(" ");
 }
@@ -174,6 +181,7 @@ function subLine(it){
   if(it.type==="Workboard" && it.active!==false) bits.push("Booked on the Workboard");
   if(it.offRoad && it.active!==false) bits.push(esc(filled(it.offRoadNote) ? "Off road: " + it.offRoadNote : "Off road for now"));
   if(filled(it.notes)) bits.push(esc(it.notes));
+  if(damageText(it.id)) bits.push(esc(damageText(it.id)));
   return bits.join(" · ");
 }
 function vehicles(){
@@ -185,7 +193,10 @@ function vehicles(){
 function route(parts){
   H.setCur({kind:"veh"}); H.setLastMod("veh");
   if(screen.join("/") !== (parts||[]).join("/")){ draft = null; sel = null; tripDraft = null; if(releaseOffer && !(parts[0]==="ret" && parts[1]===releaseOffer.jid)) releaseOffer = null; }
-  if(!(parts && parts[0]==="v" && parts[1] && !parts[2])) stopItemTrips();
+  if(!(parts && parts[0]==="v" && parts[1] && !parts[2])){ stopItemTrips(); stopItemDamage(); }
+  if(!(parts && parts[0]==="damage" && parts[1] && parts[1]!=="new")) stopReport();
+  if(!(parts && parts[0]==="damage" && parts[1]===justReported)) justReported = "";
+  if(!(parts && parts[0]==="damage" && parts[1]==="new")) dmgDraft = null;
   closeEditor(true);
   screen = parts || [];
   start();
@@ -197,12 +208,14 @@ function render(keepScroll){
   setWide(a==="board");
   if(a==="board") renderBoard(/^\d{4}-\d{2}$/.test(b||"") ? b : todayStr().slice(0,7));
   else if(a==="day") renderDay(/^\d{4}-\d{2}-\d{2}$/.test(b||"") ? b : todayStr());
+  else if(a==="damage" && b==="new" && c) renderDamageNew(c);
+  else if(a==="damage" && b) renderDamage(b);
   else if(a==="out" && b) renderOut(b);
   else if(a==="ret" && b) renderRet(b);
   else if(a==="new") renderEdit(null);
   else if(a==="staff") renderStaff();
   else if(a==="v" && b && c==="edit") renderEdit(b);
-  else if(a==="v" && b){ watchItemTrips(b); renderItem(b); }
+  else if(a==="v" && b){ watchItemTrips(b); watchItemDamage(b); renderItem(b); }
   else renderHome();
   if(keepScroll) window.scrollTo(0, y);
 }
@@ -233,7 +246,7 @@ function renderHome(){
       <p class="muted small" style="margin:8px 0 0">The six vehicles on the Vehicle Board, plus the two Movanos and the Hilux as Workboard vehicles. You can change any of them afterwards.</p>` : ""}</div>`;
   }
   if(vs.length) h += mileageHTML();
-  if(isAdmin()) h += `<h2>Admin</h2><div class="row"><a class="btn" href="#/veh/new">Add a vehicle</a><a class="btn" href="#/veh/staff">Staff and initials</a></div>`;
+  if(isAdmin()) h += `<h2>Admin</h2><div class="row"><a class="btn" href="#/veh/new">Add a vehicle</a><a class="btn" href="#/veh/staff">Staff and initials</a></div>` + damageSettingsHTML();
   app.innerHTML = h;
 }
 
@@ -488,7 +501,7 @@ function renderBoard(ym){
   let head2 = `<tr>`;
   for(const v of vs){
     const wb = v.type==="Workboard" || !!v.offRoad;
-    const x = [v.type==="Workboard" ? "Booked on the Workboard" : "", v.offRoad ? esc("Off road" + (filled(v.offRoadNote) ? ": " + v.offRoadNote : "")) : "", filled(v.priorityFor) ? `Priority for ${esc(v.priorityFor)}` : "",
+    const x = [damageText(v.id) ? esc(damageText(v.id)) : "", v.type==="Workboard" ? "Booked on the Workboard" : "", v.offRoad ? esc("Off road" + (filled(v.offRoadNote) ? ": " + v.offRoadNote : "")) : "", filled(v.priorityFor) ? `Priority for ${esc(v.priorityFor)}` : "",
       filled(v.availableUntil) ? `Until ${esc(fmtDay(v.availableUntil))}` : "", v.lastResort ? "Last resort" : "", filled(v.notes) ? esc(v.notes) : ""].filter(Boolean).join(" · ");
     head1 += `<th class="vh${wb?" wb":""}${v.lastResort?" lr":""}" colspan="3" title="${esc([v.name, v.reg, v.notes].filter(Boolean).join(" · "))}"><a href="#/veh/v/${esc(v.id)}"><span class="nm">${esc(v.name)}</span> <span class="r">${esc(v.reg||"")}</span></a>${x?`<span class="x">${x}</span>`:""}</th>`;
     head2 += SLOTS.map((s,i)=>`<th class="sh${i===0?" v0":""}${wb?" wb":""}">${s}</th>`).join("");
@@ -701,6 +714,233 @@ function showHistory(){
   }, e => { done = true; box.textContent = "History isn't available: " + (e.code||e.message); });
 }
 
+/* ---------- Damage reports (4.2) ---------- */
+// damage/{id}: one report (description, safe to drive, photo ids, open/fixed).
+// damagePhotos/{id}: one compressed photo each (about 100–200 KB), loaded only when a report is opened.
+// vehConfig/settings: who damage emails go to (admins can change it). The app can't send email itself on the free
+// plan, so "Email report" opens the phone's email app with the recipients, details and a link to the report filled in.
+const DEFAULT_DAMAGE_TO = "peter@geosphere-environmental.co.uk";   // testing addresses; admins change them in the app
+const DEFAULT_DAMAGE_CC = "petercoynework@gmail.com";
+const MAX_PHOTOS = 3, PHOTO_TARGET = 200*1024;
+const openDamage = new Map();  // report id -> open report
+let vconfig = {};
+let dmgDraft = null;           // report form while it's open
+let itemDamage = {id:"", list:[], loaded:false, unsub:null};
+let reportView = {id:"", photos:[], loaded:false, unsub:null, report:null, unsubR:null};
+
+function damageOpen(itemId){ return [...openDamage.values()].filter(d=>d.itemId===itemId).sort((a,b)=>String(b.at).localeCompare(String(a.at))); }
+// Damage worth flagging on the list, board, day view and take-out screen: anything not safe to drive (until fixed),
+// and safe-to-drive damage for its first week only, since small chips and scrapes often never get repaired.
+// All open damage is still listed on the vehicle page and in "Already reported".
+const DAMAGE_FLAG_DAYS = 7;
+function damageAlert(itemId){ const cutoff = Date.now() - DAMAGE_FLAG_DAYS*864e5; return damageOpen(itemId).filter(d => d.safe===false || new Date(d.at).getTime() >= cutoff); }
+function damageTo(){ return filled(vconfig.damageTo) ? String(vconfig.damageTo) : DEFAULT_DAMAGE_TO; }
+function damageCc(){ return filled(vconfig.damageCc) ? String(vconfig.damageCc) : DEFAULT_DAMAGE_CC; }
+function damagePills(id){
+  const ds = damageAlert(id); if(!ds.length) return "";
+  return ds.some(d=>d.safe===false) ? `<span class="pill warn-p">Damage: not safe to drive</span>` : `<span class="pill mute-p">Damage reported</span>`;
+}
+function damageText(id){
+  const ds = damageAlert(id); if(!ds.length) return "";
+  return ds.some(d=>d.safe===false) ? "Damage: NOT safe to drive" : "Damage reported (safe to drive)";
+}
+function appLink(hash){ return location.origin + location.pathname + hash; }
+function mailtoLink(to, cc, subject, lines){
+  const enc = s => encodeURIComponent(s).replace(/%20/g, "%20");
+  return `mailto:${to.split(/[;,\s]+/).filter(Boolean).map(encodeURIComponent).join(",")}?` +
+    [cc ? "cc=" + cc.split(/[;,\s]+/).filter(Boolean).map(encodeURIComponent).join(",") : "", "subject=" + enc(subject), "body=" + enc(lines.join("\r\n"))].filter(Boolean).join("&");
+}
+function damageMail(d){
+  const v = items.get(d.itemId) || {name:d.name, reg:d.reg};
+  const safe = d.safe===false ? "NOT safe to drive" : "Safe to drive";
+  return mailtoLink(damageTo(), damageCc(), `Vehicle damage: ${v.name} ${v.reg||""} – ${safe}`.replace(/\s+/g," "),
+    [`Damage reported on ${v.name} ${v.reg||""}`, "", `Safe to drive: ${d.safe===false ? "NO" : "Yes"}`, `Reported by: ${whoName(d.by)} (${d.initials||""})`,
+     `When: ${fmtWhen(d.at)}${ymd(new Date(d.at))===todayStr() ? " today" : ""}`, "", "What's wrong:", d.description||"", "",
+     `Photos: ${(d.photoIds||[]).length} (in the app)`, `Open the report: ${appLink("#/veh/damage/"+d.id)}`]);
+}
+function problemMail(itemId, p){
+  const v = items.get(itemId) || {};
+  const name = CHECK_NAMES[p.check]||p.check, safe = p.safe===false ? "NOT safe to drive" : "Safe to drive";
+  return mailtoLink(damageTo(), damageCc(), `Vehicle check problem: ${v.name} ${v.reg||""} – ${name} – ${safe}`.replace(/\s+/g," "),
+    [`Problem found in the checks on ${v.name} ${v.reg||""}`, "", `Check: ${name}`, `Safe to drive: ${p.safe===false ? "NO" : "Yes"}`,
+     `Reported by: ${whoName(p.by)} (${p.initials||""})`, `When: ${fmtWhen(p.at)}`, "", "What's wrong:", p.note||"", "", `Open the vehicle: ${appLink("#/veh/v/"+itemId)}`]);
+}
+function watchItemDamage(id){
+  if(itemDamage.id===id && itemDamage.unsub) return;
+  stopItemDamage(); itemDamage = {id, list:[], loaded:false, unsub:null};
+  const FB = H.FB;
+  itemDamage.unsub = FB.onSnapshot(FB.query(FB.collection(H.db(),"damage"), FB.where("itemId","==",id)), snap => {
+    const l = []; snap.forEach(d => l.push({...d.data(), id:d.id}));
+    itemDamage.list = l.sort((a,b)=>String(b.at).localeCompare(String(a.at))); itemDamage.loaded = true; refresh();
+  }, () => { itemDamage.loaded = true; refresh(); });
+}
+function stopItemDamage(){ if(itemDamage.unsub) try{ itemDamage.unsub(); }catch(e){} itemDamage = {id:"", list:[], loaded:false, unsub:null}; }
+function watchReport(id){
+  if(reportView.id===id && reportView.unsub) return;
+  stopReport(); reportView = {id, photos:[], loaded:false, unsub:null, report:null, unsubR:null};
+  const FB = H.FB, db = H.db();
+  reportView.unsubR = FB.onSnapshot(FB.doc(db,"damage",id), snap => { reportView.report = snap.exists() ? {...snap.data(), id} : false; refresh(); }, () => { reportView.report = false; refresh(); });
+  reportView.unsub = FB.onSnapshot(FB.query(FB.collection(db,"damagePhotos"), FB.where("damageId","==",id)), snap => {
+    const l = []; snap.forEach(d => l.push({...d.data(), id:d.id})); reportView.photos = l.sort((a,b)=>String(a.at).localeCompare(String(b.at))); reportView.loaded = true; refresh();
+  }, () => { reportView.loaded = true; refresh(); });
+}
+function stopReport(){ for(const f of [reportView.unsub, reportView.unsubR]) if(f) try{ f(); }catch(e){} reportView = {id:"", photos:[], loaded:false, unsub:null, report:null, unsubR:null}; }
+
+/* Vehicle page: damage section. */
+function damageBlockHTML(it){
+  let h = `<h2>Damage</h2>`;
+  const open = damageOpen(it.id);
+  if(open.length) h += `<div class="list">${open.map(d => damageItemHTML(d)).join("")}</div>`;
+  else h += `<p class="muted small" style="margin:0 2px 8px">No damage reported.</p>`;
+  h += `<a class="btn block" href="#/veh/damage/new/${esc(it.id)}">Report damage</a>`;
+  if(itemDamage.id===it.id && itemDamage.loaded){
+    const fixed = itemDamage.list.filter(d=>d.status==="fixed").slice(0,5);
+    if(fixed.length) h += `<p class="muted small" style="margin:12px 2px 4px"><b>Fixed</b></p><div class="list">${fixed.map(d => damageItemHTML(d)).join("")}</div>`;
+  }
+  return h;
+}
+function damageItemHTML(d){
+  const fixed = d.status==="fixed";
+  return `<a class="item${fixed?" faded":""}" href="#/veh/damage/${esc(d.id)}" style="min-height:52px"><div class="main"><div class="title" style="font-size:15px">${esc(String(d.description||"").slice(0,80))}</div>
+    <div class="sub">${esc(d.initials||whoName(d.by))} · ${esc(fmtWhen(d.at))}${(d.photoIds||[]).length ? ` · ${(d.photoIds||[]).length} photo${(d.photoIds||[]).length===1?"":"s"}` : ""}${fixed ? ` · fixed ${esc(fmtWhen(d.fixedAt))}` : ""}</div></div>
+    ${fixed ? `<span class="pill mute-p">Fixed</span>` : d.safe===false ? `<span class="pill warn-p">Not safe</span>` : `<span class="pill mute-p">Safe to drive</span>`}<span class="chev">›</span></a>`;
+}
+
+/* New report */
+function renderDamageNew(itemId){
+  const v = items.get(itemId), app = document.getElementById("app");
+  H.bar("Report damage", `#/veh/v/${itemId}`, "veh", "Cancel");
+  if(!loaded.items || !loaded.damage){ app.innerHTML = errHTML() + waitHTML(); return; }
+  if(!v){ app.innerHTML = `<div class="panel empty"><p class="muted">This vehicle isn't on the list.</p></div>`; return; }
+  if(!dmgDraft || dmgDraft.itemId!==itemId) dmgDraft = {itemId, desc:"", safe:"", photos:[], busy:false};
+  const d = dmgDraft, open = damageOpen(itemId);
+  let h = errHTML() + `<div class="panel" style="margin-bottom:10px"><b>${esc(v.name)}</b> <span class="vreg">${esc(v.reg||"")}</span></div>`;
+  if(open.length) h += `<div class="notice"><b>Already reported on this vehicle.</b> If it's one of these, there's no need to report it again:</div><div class="list" style="margin-bottom:12px">${open.map(x=>damageItemHTML(x)).join("")}</div>`;
+  h += `<div class="panel"><div class="grid">
+    <div class="field wide"><label for="dm_desc">What's damaged?</label><textarea id="dm_desc" data-dk="desc" rows="3" placeholder="e.g. Scrape on the rear bumper, passenger side">${esc(d.desc)}</textarea></div>
+    <div class="field wide"><label>Safe to drive?</label>${segHTML("dsafe", [["yes","Yes, safe to drive"],["no","No, not safe"]], d.safe)}</div>
+    <div class="field wide"><label>Photos <span class="unit">up to ${MAX_PHOTOS}</span></label>
+      ${d.photos.length ? `<div class="dthumbs">${d.photos.map((p,i)=>`<div class="dthumb"><img src="${p.data}" alt="Photo ${i+1}"><button type="button" class="linkbtn" data-vact="dm-del" data-i="${i}">Remove</button></div>`).join("")}</div>` : ""}
+      ${d.busy ? `<p class="muted small">Preparing photo…</p>` : d.photos.length < MAX_PHOTOS ? `<div class="row">
+        <label class="btn small-btn" style="cursor:pointer">Take photo<input type="file" id="dm_cam" accept="image/*" capture="environment" hidden></label>
+        <label class="btn small-btn" style="cursor:pointer">Choose photo<input type="file" id="dm_lib" accept="image/*" multiple hidden></label></div>` : ""}</div>
+    <div class="field wide"><button class="btn primary block" data-vact="dm-save"${d.busy?" disabled":""}>Save report</button><p class="warn" id="dm_err"></p>
+      <p class="muted small" style="margin:6px 0 0">Next you can email it to ${esc(damageTo())} (copy to ${esc(damageCc())}).</p></div>
+  </div></div>`;
+  app.innerHTML = h;
+}
+function readDamage(){ const el = document.getElementById("dm_desc"); if(dmgDraft && el) dmgDraft.desc = el.value; return dmgDraft; }
+// Shrink a photo to a JPEG of about 200 KB or less, keeping it upright.
+function compressPhoto(file){
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file), img = new Image();
+    img.onload = () => {
+      try{
+        let out = null;
+        for(const [max, q] of [[1280,.72],[1280,.6],[1024,.6],[1024,.5],[800,.5],[800,.4],[640,.4]]){
+          const sc = Math.min(1, max/Math.max(img.naturalWidth, img.naturalHeight)), w = Math.max(1, Math.round(img.naturalWidth*sc)), h = Math.max(1, Math.round(img.naturalHeight*sc));
+          const c = document.createElement("canvas"); c.width = w; c.height = h; c.getContext("2d").drawImage(img, 0, 0, w, h);
+          const data = c.toDataURL("image/jpeg", q), bytes = Math.round((data.length - 23) * 3 / 4);
+          out = {data, w, h, bytes}; if(bytes <= PHOTO_TARGET) break;
+        }
+        URL.revokeObjectURL(url); resolve(out);
+      }catch(e){ URL.revokeObjectURL(url); reject(e); }
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error("That file isn't a photo the phone can read.")); };
+    img.src = url;
+  });
+}
+async function addPhotos(files){
+  if(!dmgDraft) return;
+  readDamage();
+  const room = MAX_PHOTOS - dmgDraft.photos.length, list = [...files].slice(0, Math.max(0, room));
+  if(!list.length) return;
+  dmgDraft.busy = true; render(true);
+  for(const f of list){
+    try{ const p = await compressPhoto(f); if(dmgDraft) dmgDraft.photos.push(p); }
+    catch(e){ H.toast("Couldn't use that photo: " + (e.message||e), 5000); }
+  }
+  if(dmgDraft){ dmgDraft.busy = false; render(true); }
+  if(files.length > list.length) H.toast(`Only ${MAX_PHOTOS} photos per report.`);
+}
+function saveDamage(){
+  const d = readDamage(), err = document.getElementById("dm_err"), fail = m => { if(err) err.textContent = m; };
+  if(!d || d.busy) return;
+  const desc = String(d.desc||"").trim();
+  if(!desc) return fail("Say what's damaged.");
+  if(!d.safe) return fail("Is it safe to drive?");
+  const v = items.get(d.itemId) || {}, FB = H.FB, db = H.db(), at = nowISO(), did = "d_" + H.uid(), batch = FB.writeBatch(db);
+  const photoIds = d.photos.map(p => { const pid = "dp_" + H.uid();
+    batch.set(FB.doc(db,"damagePhotos",pid), {damageId:did, itemId:d.itemId, data:p.data, w:p.w, h:p.h, bytes:p.bytes, at, by:me()}); return pid; });
+  const report = {itemId:d.itemId, name:v.name||"", reg:v.reg||"", description:desc.slice(0,1000), safe:d.safe==="yes", photoIds, status:"open", at, by:me(), initials:myInitials()};
+  batch.set(FB.doc(db,"damage",did), {...report, createdAt:FB.serverTimestamp()});
+  saved(batch.commit(), "the damage report");
+  H.logSave("damage", did, {...report, photoIds:photoIds.length}, "create");
+  openDamage.set(did, {...report, id:did});
+  dmgDraft = null; justReported = did;
+  location.hash = `#/veh/damage/${did}`;
+}
+let justReported = "";
+
+/* One report */
+function renderDamage(id){
+  const app = document.getElementById("app");
+  watchReport(id);
+  const r = reportView.report || openDamage.get(id);
+  if(!r){ H.bar("Damage", "#/veh", "veh", "Vehicles"); app.innerHTML = errHTML() + (reportView.report===false ? `<div class="panel empty"><p class="muted">This report can't be found.</p></div>` : waitHTML()); return; }
+  const v = items.get(r.itemId) || {name:r.name, reg:r.reg};
+  H.bar("Damage", `#/veh/v/${r.itemId}`, "veh", v.name||"Vehicle");
+  const fixed = r.status==="fixed";
+  let h = errHTML();
+  if(justReported===id) h += `<p class="notice"><b>Saved.</b> Now email it, so it gets seen.</p>`;
+  h += `<div class="panel summary"><p style="margin:0 0 8px">${fixed ? `<span class="pill mute-p">Fixed</span>` : r.safe===false ? `<span class="pill warn-p">Not safe to drive</span>` : `<span class="pill mute-p">Safe to drive</span>`}</p><dl>
+    <dt>Vehicle</dt><dd>${esc(v.name||"")} ${esc(v.reg||"")}</dd>
+    <dt>Reported</dt><dd>${esc(whoName(r.by))} · ${esc(fmtWhen(r.at))}</dd>
+    ${fixed ? `<dt>Fixed</dt><dd>${esc(whoName(r.fixedBy))} · ${esc(fmtWhen(r.fixedAt))}${filled(r.fixNote) ? `<br>${esc(r.fixNote)}` : ""}</dd>` : ""}
+  </dl><p style="margin:10px 0 0;white-space:pre-wrap">${esc(r.description||"")}</p></div>`;
+  const n = (r.photoIds||[]).length;
+  if(n){
+    h += `<h2>Photos</h2>`;
+    h += reportView.loaded && reportView.photos.length ? `<div class="dphotos">${reportView.photos.map((p,i)=>`<img src="${p.data}" alt="Damage photo ${i+1}" data-vact="dm-zoom">`).join("")}</div>`
+      : `<p class="muted small">${reportView.loaded ? "The photos haven't reached this phone yet (they upload when the reporter's phone has signal)." : "Loading photos…"}</p>`;
+  }
+  h += `<div style="margin-top:14px"><a class="btn ${justReported===id ? "hv" : ""} block" href="${esc(damageMail(r))}" data-vact="dm-mail">Email report</a>
+    <p class="muted small" style="margin:6px 2px 0">To ${esc(damageTo())}, copy to ${esc(damageCc())}. The email links back to this report, where the photos are.</p></div>`;
+  if(isAdmin() && !fixed) h += `<div class="panel" style="margin-top:14px"><div class="field"><label for="dm_fix">Fix note <span class="unit">optional</span></label><input type="text" id="dm_fix" autocomplete="off" placeholder="e.g. Repaired at Kwik Fit"></div>
+    <button class="btn block" style="margin-top:8px" data-vact="dm-fixed">Mark fixed</button></div>`;
+  app.innerHTML = h;
+}
+function markDamageFixed(){
+  const r = reportView.report; if(!r || !isAdmin()) return;
+  if(!confirm("Mark this damage as fixed?")) return;
+  const note = String((document.getElementById("dm_fix")||{}).value||"").trim().slice(0,200), FB = H.FB;
+  const fields = {status:"fixed", fixedAt:nowISO(), fixedBy:me(), fixNote:note};
+  saved(FB.updateDoc(FB.doc(H.db(),"damage",r.id), {...fields, updatedAt:FB.serverTimestamp()}), "the damage report");
+  H.logSave("damage", r.id, fields, "update");
+  openDamage.delete(r.id); reportView.report = {...r, ...fields};
+  H.toast("Marked fixed"); refresh();
+}
+
+/* Admin: who damage emails go to. */
+function damageSettingsHTML(){
+  return `<div class="panel" style="margin-top:10px"><p style="margin:0 0 6px"><b>Damage report emails</b></p>
+    <div class="field"><label for="vc_to">To</label><input type="text" id="vc_to" value="${esc(damageTo())}" autocomplete="off" inputmode="email"></div>
+    <div class="field" style="margin-top:6px"><label for="vc_cc">Copy to <span class="unit">separate several with commas</span></label><input type="text" id="vc_cc" value="${esc(damageCc())}" autocomplete="off" inputmode="email"></div>
+    <button class="btn small-btn" style="margin-top:8px" data-vact="vc-save">Save email addresses</button><p class="warn" id="vc_err"></p></div>`;
+}
+function saveDamageSettings(){
+  if(!isAdmin()) return;
+  const to = String(document.getElementById("vc_to").value||"").trim(), cc = String(document.getElementById("vc_cc").value||"").trim();
+  const ok = s => s.split(/[;,\s]+/).filter(Boolean).every(a => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(a));
+  const err = document.getElementById("vc_err");
+  if(!to || !ok(to)) { err.textContent = "Enter a valid To address."; return; }
+  if(cc && !ok(cc)) { err.textContent = "Check the copy-to addresses."; return; }
+  const FB = H.FB, fields = {damageTo:to, damageCc:cc};
+  saved(FB.setDoc(FB.doc(H.db(),"vehConfig","settings"), {...fields, updatedAt:FB.serverTimestamp(), updatedBy:me()}, {merge:true}), "the email addresses");
+  H.logSave("vehConfig", "settings", fields, "update");
+  vconfig = {...vconfig, ...fields}; err.textContent = ""; H.toast("Email addresses saved");
+}
+
 /* Several days at once (day view): a date range, which slots each day, and whether to skip weekends and bank
    holidays. Slots already booked by someone else are left alone and listed afterwards. */
 const slotsExtra = new Map();  // slots fetched for a range outside the month and fortnight already loaded
@@ -796,6 +1036,12 @@ function loadBankHols(){
 }
 
 const STYLE = `
+.dthumbs{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px}
+.dthumb{display:flex;flex-direction:column;align-items:center;gap:2px}
+.dthumb img{width:96px;height:96px;object-fit:cover;border-radius:8px;border:1px solid var(--line)}
+.dphotos{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:8px}
+.dphotos img{width:100%;border-radius:8px;border:1px solid var(--line);cursor:zoom-in}
+.dphotos img.big{grid-column:1/-1;cursor:zoom-out}
 .pill.out-p{background:var(--hv);color:var(--hv-ink)}
 .chkrow{display:flex;align-items:center;gap:10px;margin:6px 0}
 .chkrow .chkname{flex:0 0 96px;font-weight:700}
@@ -916,7 +1162,8 @@ function tripBlockHTML(it){
   const ps = openProblems(it.id);
   if(ps.length) h += `<h2>Reported problems</h2><div class="list">${ps.map(p => `<div class="panel"><p style="margin:0"><b>${esc(CHECK_NAMES[p.check]||p.check)}</b> · ${p.safe===false ? `<span class="pill warn-p">Not safe to drive</span>` : `<span class="pill mute-p">Safe to drive</span>`}</p>
       <p style="margin:6px 0">${esc(p.note||"")}</p><p class="muted small" style="margin:0">${esc(p.initials||whoName(p.by))} · ${esc(fmtWhen(p.at))}</p>
-      ${isAdmin() ? `<button class="btn small-btn" style="margin-top:8px" data-vact="fix-problem" data-item="${esc(it.id)}" data-pid="${esc(p.id)}">Mark fixed</button>` : ""}</div>`).join("")}</div>`;
+      <div class="row" style="margin-top:8px"><a class="btn small-btn" href="${esc(problemMail(it.id, p))}">Email problem</a>${isAdmin() ? `<button class="btn small-btn" data-vact="fix-problem" data-item="${esc(it.id)}" data-pid="${esc(p.id)}">Mark fixed</button>` : ""}</div></div>`).join("")}</div>`;
+  h += damageBlockHTML(it);
   if(itemTrips.id===it.id){
     h += `<h2>Recent trips</h2>`;
     if(!itemTrips.loaded) h += `<p class="muted small">Loading…</p>`;
@@ -951,6 +1198,8 @@ function renderOut(id){
   const mine = myInitials(), ppl = peopleOf(getSlot(id, t, sl)), out = tripsOut(id);
   let h = errHTML() + `<div class="panel" style="margin-bottom:10px"><b>${esc(v.name)}</b> <span class="vreg">${esc(v.reg||"")}</span>${filled(v.notes)?`<div class="muted small">${esc(v.notes)}</div>`:""}</div>`;
   if(out.length) h += `<p class="notice err-notice">Already out with ${esc(out.map(j=>j.initials||whoName(j.by)).join(", "))} since ${esc(fmtWhen(out[0].startAt))}. If it's back, <a href="#/veh/ret/${esc(out[0].id)}">return it for them</a> first.</p>`;
+  const dmg = damageAlert(id);
+  if(dmg.length) h += `<p class="notice${dmg.some(x=>x.safe===false)?" err-notice":""}"><b>${dmg.some(x=>x.safe===false) ? "Damage reported: not safe to drive." : "Damage already reported (safe to drive)."}</b> ${esc(dmg.map(x=>x.description).join("; ").slice(0,200))} <a href="#/veh/v/${esc(id)}">Details</a></p>`;
   if(v.offRoad) h += `<p class="notice err-notice"><b>Off road.</b> ${esc(v.offRoadNote||"An admin has made this vehicle unbookable for now.")}</p>`;
   const unsafe = openProblems(id).filter(p=>p.safe===false);
   if(unsafe.length) h += `<p class="notice err-notice"><b>Reported not safe to drive:</b> ${esc(unsafe.map(p=>`${CHECK_NAMES[p.check]||p.check}: ${p.note}`).join("; "))}</p>`;
@@ -969,7 +1218,8 @@ function renderOut(id){
       ${CHECKS.map(([k, label]) => `<div class="chkrow"><span class="chkname">${label}</span>${segHTML("chk:"+k, [["ok","OK"],["problem","Problem"]], d.checks[k]||"")}</div>
         ${d.checks[k]==="problem" ? `<div class="chkprob"><textarea data-tk="note:${k}" rows="2" placeholder="What's wrong with the ${label.toLowerCase()}?">${esc(d.notes[k]||"")}</textarea>
           ${segHTML("safe:"+k, [["yes","Safe to drive"],["no","Not safe to drive"]], d.safe[k]||"")}</div>` : ""}`).join("")}</div>
-    <div class="field wide"><button class="btn primary block" data-vact="trip-out">Take out</button><p class="warn" id="t_err"></p></div>
+    <div class="field wide"><button class="btn primary block" data-vact="trip-out">Take out</button><p class="warn" id="t_err"></p>
+      <p class="small" style="margin:8px 0 0">Found damage? <a href="#/veh/damage/new/${esc(id)}">Report damage</a></p></div>
   </div></div>`;
   app.innerHTML = h;
 }
@@ -1022,7 +1272,8 @@ function renderRet(jid){
   h += `<div class="panel"><div class="grid">
     <div class="field wide"><label for="t_end">End mileage <span class="unit">from the dashboard</span></label><input type="text" id="t_end" data-tk="endMiles" inputmode="numeric" autocomplete="off" value="${esc(d.endMiles)}" style="font-size:20px"></div>
     <div class="field wide"><label for="t_note">Note <span class="unit">optional</span></label><input type="text" id="t_note" data-tk="note" autocomplete="off" value="${esc(d.note)}" placeholder="e.g. Parked at the back, low on fuel"></div>
-    <div class="field wide"><button class="btn primary block" data-vact="trip-ret">Return</button><p class="warn" id="t_err"></p></div></div></div>`;
+    <div class="field wide"><button class="btn primary block" data-vact="trip-ret">Return</button><p class="warn" id="t_err"></p>
+      <p class="small" style="margin:8px 0 0">Any damage? <a href="#/veh/damage/new/${esc(j.itemId)}">Report damage</a></p></div></div></div>`;
   app.innerHTML = h;
   const el = document.getElementById("t_end"); if(el && !coarse()) el.focus({preventScroll:true});
 }
@@ -1172,6 +1423,7 @@ document.addEventListener("click", e => {
     segBtn.parentElement.querySelectorAll("button").forEach(b=>b.setAttribute("aria-pressed", String(b===segBtn)));
     const m = key.match(/^(team|left):(.+)$/);
     if(m){ if(isAdmin()) writeStaff(m[2], {[m[1]]: val}); return; }
+    if(key==="dsafe" && dmgDraft){ readDamage(); dmgDraft.safe = val; return; }
     const t = key.match(/^(chk|safe):(.+)$/);
     if(t && tripDraft){ readTrip(); (t[1]==="chk" ? tripDraft.checks : tripDraft.safe)[t[2]] = val; render(true); return; }
     if(draft){ readDraft(); draft[key] = val; }
@@ -1199,6 +1451,12 @@ document.addEventListener("click", e => {
   else if(act==="rel-keep") release("keep");
   else if(act==="fix-problem") fixProblem(b.dataset.item, b.dataset.pid);
   else if(act==="export-miles") exportMileage(b.dataset.mode);
+  else if(act==="dm-save") saveDamage();
+  else if(act==="dm-del"){ readDamage(); dmgDraft.photos.splice(+b.dataset.i, 1); render(true); }
+  else if(act==="dm-zoom") b.classList.toggle("big");
+  else if(act==="dm-fixed") markDamageFixed();
+  else if(act==="vc-save") saveDamageSettings();
+  else if(act==="dm-mail"){ /* the link opens the email app */ }
   else if(act==="export-trips") exportTrips(b.dataset.mode, b);
   else if(act==="day-range"){ const d = screen[1] && /^\d{4}-/.test(screen[1]) ? screen[1] : todayStr(); openRange(b.dataset.item, d, b); }
   else if(act==="rng-slot" || act==="rng-wk"){ b.setAttribute("aria-pressed", String(b.getAttribute("aria-pressed")!=="true")); updateRange(); }
@@ -1238,6 +1496,7 @@ document.addEventListener("input", e => {
   hintEditor();
 });
 // Day view date picker.
+document.addEventListener("change", e => { if(e.target && (e.target.id==="dm_cam" || e.target.id==="dm_lib") && e.target.files && e.target.files.length){ addPhotos(e.target.files); } });
 document.addEventListener("input", e => { if(e.target && (e.target.id==="vr_from" || e.target.id==="vr_to")) updateRange(); });
 document.addEventListener("change", e => { if(e.target && (e.target.id==="vj_from" || e.target.id==="vj_to")) tripRange = {from:(document.getElementById("vj_from")||{}).value||"", to:(document.getElementById("vj_to")||{}).value||""}; });
 document.addEventListener("change", e => { if(e.target && (e.target.id==="vr_from" || e.target.id==="vr_to")){ const f = document.getElementById("vr_from"), t = document.getElementById("vr_to"); if(e.target.id==="vr_from" && f && t && t.value < f.value) t.value = f.value; updateRange(); } });
