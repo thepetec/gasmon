@@ -151,7 +151,7 @@ function statusOf(it){
   const left = daysUntil(it.availableUntil);
   if(it.active===false) return {label:"Not in use", cls:"mute-p", rank:3, faded:true};
   if(left!==null && left<0) return {label:"Gone back", cls:"mute-p", rank:3, faded:true};
-  if(it.type==="Workboard") return {label:"Workboard", cls:"mute-p", rank:2, faded:true};
+  if(it.type==="Workboard") return {label:"Workboard", cls:"mute-p", rank:2, faded:false}; // greyed on the board, not in the list
   if(it.offRoad) return {label:"Off road", cls:"mute-p", rank:2, faded:true};
   return {label:"Available", cls:"ok-p", rank:it.lastResort ? 1 : 0, faded:false};
 }
@@ -861,6 +861,7 @@ const openTrips = new Map();   // journey id -> journey still out
 let tripDraft = null;          // take-out or return form while it's open
 let releaseOffer = null;       // after an early return: the rest of the driver's booking
 let itemTrips = {id:"", list:[], loaded:false, unsub:null};
+let tripRange = null;          // dates chosen for the journey export, kept across redraws
 
 function slotNow(){ const h = new Date().getHours(); return h<12 ? "AM" : h<17 ? "PM" : "EVE"; }
 function nowISO(){ return new Date().toISOString(); }
@@ -1095,9 +1096,55 @@ function fixProblem(itemId, pid){
 
 /* Mileage export: the latest mileage of each vehicle, as a spreadsheet (the list is also in the email text). */
 function mileageHTML(){
-  return `<h2>Mileage</h2><div class="panel"><p class="muted small" style="margin:0 0 8px">The latest mileage of every vehicle (pool and Workboard), as recorded in the app, for the monthly mileage return.</p>
+  return `<h2>Mileage and journeys</h2><div class="panel"><p style="margin:0 0 4px"><b>Latest mileage</b></p><p class="muted small" style="margin:0 0 8px">The latest mileage of every vehicle (pool and Workboard), as recorded in the app, for the monthly mileage return.</p>
     <div class="row"><button class="btn small-btn" data-vact="export-miles" data-mode="download">Download mileage</button><button class="btn small-btn" data-vact="export-miles" data-mode="email">Email mileage</button></div>
-    <div class="emailstep" id="emailStep" hidden><p><strong>Saved to Downloads.</strong> Open the email, tap the paperclip and attach <strong id="emailFile"></strong>.</p><a class="btn hv block" href="#">Open email</a></div></div>`;
+  </div>
+    <div class="panel" style="margin-top:10px"><p style="margin:0 0 4px"><b>Journey records</b></p><p class="muted small" style="margin:0 0 8px">Every trip that started between two dates, with drivers, references, mileages, gaps and check problems.</p>
+    <div class="rgdates"><div class="field"><label for="vj_from">From</label><input type="date" id="vj_from" value="${esc(tripRange ? tripRange.from : todayStr().slice(0,8)+"01")}"></div>
+      <div class="field"><label for="vj_to">To</label><input type="date" id="vj_to" value="${esc(tripRange ? tripRange.to : todayStr())}"></div></div>
+    <div class="row" style="margin-top:8px"><button class="btn small-btn" data-vact="export-trips" data-mode="download">Download journeys</button><button class="btn small-btn" data-vact="export-trips" data-mode="email">Email journeys</button></div><p class="warn" id="vj_err"></p></div>
+    <div class="emailstep" id="emailStep" hidden><p><strong>Saved to Downloads.</strong> Open the email, tap the paperclip and attach <strong id="emailFile"></strong>.</p><a class="btn hv block" href="#">Open email</a></div>`;
+}
+/* Journey records for a date range (by the day the trip started). Loaded on demand, not kept listening. */
+function fetchTrips(from, to){
+  return new Promise(resolve => {
+    const FB = H.FB; let done = false, un = null;
+    const finish = v => { if(done) return; done = true; setTimeout(()=>{ try{ un && un(); }catch(e){} }, 0); resolve(v); };
+    un = FB.onSnapshot(FB.query(FB.collection(H.db(),"journeys"), FB.where("date",">=",from), FB.where("date","<=",to)),
+      snap => { const l = []; snap.forEach(d => l.push({...d.data(), id:d.id})); finish({list:l, cached:!!(snap.metadata && snap.metadata.fromCache)}); }, () => finish(null));
+    setTimeout(() => finish(null), 10000);
+  });
+}
+async function exportTrips(mode, btn){
+  const err = document.getElementById("vj_err"), fail = m => { if(err) err.textContent = m; };
+  if(!window.XLSX) return fail("Spreadsheet export isn't loaded. Open the app once with signal.");
+  const from = (document.getElementById("vj_from")||{}).value, to = (document.getElementById("vj_to")||{}).value, re = /^\d{4}-\d{2}-\d{2}$/;
+  if(!re.test(from||"") || !re.test(to||"")) return fail("Pick the first and last day.");
+  if(to < from) return fail("The last day is before the first.");
+  fail(""); const label = btn ? btn.textContent : ""; if(btn){ btn.disabled = true; btn.textContent = "Loading…"; }
+  const r = await fetchTrips(from, to);
+  if(btn){ btn.disabled = false; btn.textContent = label; }
+  if(!r) return fail("Couldn't load the journeys. Try again with signal.");
+  const trips = r.list.sort((a,b) => String(a.startAt).localeCompare(String(b.startAt)));
+  if(!trips.length) return fail(`No journeys started between ${fmtDay(from)} and ${fmtDay(to)}.`);
+  const dt = iso => { const d = iso ? new Date(iso) : null; return d && !isNaN(d) ? d : ""; };
+  const head = ["Taken out", "Vehicle", "Registration", "Driver", "Initials", "Project / reference", "Start mileage", "End mileage", "Miles",
+    "Miles not recorded before this trip", "Returned", "Returned by", "Return note", "Check problems"];
+  const rows = trips.map(j => [dt(j.startAt), j.name||"", j.reg||"", whoName(j.by), j.initials||"", j.ref||"", j.startMiles ?? "",
+    j.status==="returned" ? (j.endMiles ?? "") : "Still out", j.status==="returned" ? (j.miles ?? "") : "",
+    filled(j.gap) && j.gap!==0 ? j.gap : "", dt(j.endAt), j.returnedBy ? whoName(j.returnedBy) : "", j.returnNote||"",
+    (j.problems||[]).map(p => `${CHECK_NAMES[p.check]||p.check}: ${p.note}${p.safe===false ? " (NOT safe to drive)" : ""}`).join("; ")]);
+  const ws = XLSX.utils.aoa_to_sheet([head, ...rows], {cellDates:true, dateNF:"dd/mm/yyyy hh:mm"});
+  ws["!cols"] = [{wch:17},{wch:22},{wch:11},{wch:18},{wch:8},{wch:28},{wch:12},{wch:12},{wch:8},{wch:14},{wch:17},{wch:18},{wch:28},{wch:40}];
+  ws["!autofilter"] = {ref: XLSX.utils.encode_range({s:{r:0,c:0}, e:{r:rows.length, c:head.length-1}})};
+  const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, "Journeys");
+  const out = XLSX.write(wb, {bookType:"xlsx", type:"array", cellDates:true});
+  const name = `vehicle-journeys_${from}_to_${to}.xlsx`;
+  const total = trips.reduce((t, j) => t + (j.status==="returned" && filled(j.miles) ? Number(j.miles) : 0), 0);
+  if(r.cached) H.toast("No signal: this may not include the latest journeys.", 5000);
+  H.exportFile(new File([out], name, {type:H.xlsxType}), mode, `Vehicle journeys – ${fmtDay(from)} to ${fmtDay(to)}`,
+    [`Vehicle journeys from ${fmtDay(from)} to ${fmtDay(to)} attached: ${name}`, "", `Journeys: ${trips.length}`, `Miles (returned trips): ${miles(total)}`,
+     `Still out: ${trips.filter(j=>j.status!=="returned").length}`]);
 }
 function exportMileage(mode){
   if(!window.XLSX){ H.toast("Spreadsheet export isn't loaded. Open the app once with signal."); return; }
@@ -1152,6 +1199,7 @@ document.addEventListener("click", e => {
   else if(act==="rel-keep") release("keep");
   else if(act==="fix-problem") fixProblem(b.dataset.item, b.dataset.pid);
   else if(act==="export-miles") exportMileage(b.dataset.mode);
+  else if(act==="export-trips") exportTrips(b.dataset.mode, b);
   else if(act==="day-range"){ const d = screen[1] && /^\d{4}-/.test(screen[1]) ? screen[1] : todayStr(); openRange(b.dataset.item, d, b); }
   else if(act==="rng-slot" || act==="rng-wk"){ b.setAttribute("aria-pressed", String(b.getAttribute("aria-pressed")!=="true")); updateRange(); }
   else if(act==="rng-save") rangeSave();
@@ -1191,6 +1239,7 @@ document.addEventListener("input", e => {
 });
 // Day view date picker.
 document.addEventListener("input", e => { if(e.target && (e.target.id==="vr_from" || e.target.id==="vr_to")) updateRange(); });
+document.addEventListener("change", e => { if(e.target && (e.target.id==="vj_from" || e.target.id==="vj_to")) tripRange = {from:(document.getElementById("vj_from")||{}).value||"", to:(document.getElementById("vj_to")||{}).value||""}; });
 document.addEventListener("change", e => { if(e.target && (e.target.id==="vr_from" || e.target.id==="vr_to")){ const f = document.getElementById("vr_from"), t = document.getElementById("vr_to"); if(e.target.id==="vr_from" && f && t && t.value < f.value) t.value = f.value; updateRange(); } });
 document.addEventListener("change", e => { if(onScreen() && e.target.id==="vday_pick" && /^\d{4}-\d{2}-\d{2}$/.test(e.target.value)) location.hash = "#/veh/day/" + e.target.value; });
 document.addEventListener("change", e => {
