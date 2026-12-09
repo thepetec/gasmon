@@ -193,6 +193,22 @@ details.others h3{font-size:13px;font-weight:700;color:var(--muted);margin:12px 
 .vitem > .pill{flex:0 0 auto}
 .pill.mute-p{background:var(--field);color:var(--muted);border:1px solid var(--line)}
 .pill.soon-p{background:color-mix(in srgb,var(--hv) 18%,transparent);color:var(--hv-text)}
+/* Falling and constant head tests */
+.bigbtn{min-height:72px!important;font-size:22px!important}
+.tapbtn{flex-direction:column;gap:2px;min-height:150px!important;font-size:44px!important;font-weight:800;border-radius:16px;margin-top:4px;touch-action:manipulation;user-select:none;-webkit-user-select:none}
+.tapbtn small{font-size:15px;font-weight:700;opacity:.8}
+.tapbtn:active{filter:brightness(.88);transform:scale(.99)}
+.due{margin:0 0 4px;font-weight:800;color:var(--hv-text);font-size:18px;animation:duepulse 1s ease-in-out infinite alternate}
+@keyframes duepulse{from{opacity:1}to{opacity:.45}}
+@media (prefers-reduced-motion:reduce){.due{animation:none}}
+.pendbox{border:2px dashed var(--hv);border-radius:12px;padding:12px;margin-top:4px}
+table.rt{width:100%;border-collapse:collapse;font-size:15px;font-variant-numeric:tabular-nums}
+table.rt th{text-align:left;font-size:13px;color:var(--muted);font-weight:700;padding:4px 6px;border-bottom:1px solid var(--line)}
+table.rt td{padding:4px 6px;border-bottom:1px solid var(--line);vertical-align:middle}
+table.rt td:last-child,table.rt th:last-child{width:40px;text-align:right}
+input.cell{width:100%;max-width:120px;background:var(--field);border:1px solid var(--line);border-radius:8px;padding:6px 8px;font-size:16px;font-variant-numeric:tabular-nums}
+input.cell:focus{outline:none;border-color:var(--hv)}
+.xbtn{border:1px solid var(--line);background:var(--surface);border-radius:8px;width:36px;height:36px;font-size:20px;line-height:1;cursor:pointer;color:var(--muted)}
 </style>
 </head>
 <body>
@@ -208,7 +224,7 @@ details.others h3{font-size:13px;font-weight:700;color:var(--muted);margin:12px 
 <script src="weather.js"></script>
 <script>
 "use strict";
-const APP_VERSION = "4.3"; // keep in step with CACHE in sw.js
+const APP_VERSION = "4.4"; // keep in step with CACHE in sw.js
 
 /* ---------- Settings ---------- */
 const FIREBASE_CONFIG = {
@@ -313,19 +329,22 @@ function msOf(v){ const t = v && (v.toMillis ? v.toMillis() : (v.seconds ? v.sec
 function gasDone(p){ return !!(p && (p.gasCompleted ?? p.completed)); }
 function dritDone(p){ return !!(p && p.dritCompleted); }
 function recDone(p){ return !!(p && p.recCompleted); }
-function modDone(p, mod){ return mod==="drit" ? dritDone(p) : mod==="rec" ? recDone(p) : gasDone(p); }
+function permDone(p){ return !!(p && p.permCompleted); }
+function modDone(p, mod){ return mod==="drit" ? dritDone(p) : mod==="rec" ? recDone(p) : mod==="perm" ? permDone(p) : gasDone(p); }
 // Which module lists a project appears in: the module it was started from, or any module that has records for it.
 // Projects from before modules existed have no "modules" field and count as gas projects.
 function inMod(p, mod){
   if(mod==="drit") return !!((p.modules && p.modules.drit) || projDrits(p.id).length);
   if(mod==="rec") return !!((p.modules && p.modules.rec) || projRecords(p.id).length);
+  if(mod==="perm") return !!((p.modules && p.modules.perm) || projPerms(p.id).length);
   return !p.modules || !!p.modules.gas || projVisits(p.id).length>0;
 }
 function markMod(p, mod){ if(!p || (p.modules && p.modules[mod])) return; p.modules = p.modules||{}; p.modules[mod] = true; queueUpdate("projects", p.id, "modules."+mod, true); }
-const MODS = {gas:{label:"Gas monitoring", home:"#/gas", proj:n=>`#/p/${n}`}, drit:{label:"DRIT tests", home:"#/drit", proj:n=>`#/dp/${n}`}, rec:{label:"Field records", home:"#/rec", proj:n=>`#/rp/${n}`}};
+const MODS = {gas:{label:"Gas monitoring", home:"#/gas", proj:n=>`#/p/${n}`}, drit:{label:"DRIT tests", home:"#/drit", proj:n=>`#/dp/${n}`}, rec:{label:"Field records", home:"#/rec", proj:n=>`#/rp/${n}`},
+  perm:{label:"Falling/Constant Head tests", home:"#/perm", proj:n=>`#/hp/${n}`}};
 // Every tool on the launcher, grouped by team. MODS (above) is only the project-based tools.
 // Teams: each person picks one; their team's tools come first and other teams' tools are folded away.
-const TOOLS = [{id:"gas", group:"SI"}, {id:"drit", group:"SI"}, {id:"rec", group:"SI"}, {id:"veh", group:"All"}];
+const TOOLS = [{id:"gas", group:"SI"}, {id:"drit", group:"SI"}, {id:"rec", group:"SI"}, {id:"perm", group:"SI"}, {id:"veh", group:"All"}];
 const TEAMS = ["SI", "Eco", "Admin"];
 const GROUP_TITLES = {All:"Tools for all staff", SI:"SI tools", Eco:"Eco tools", Admin:"Admin tools"};
 function plannedVisits(p){ const n = parseInt(String(p && p.gasVisitsPlanned || "").trim(), 10); return n>0 && n<100 ? n : 0; }
@@ -343,10 +362,11 @@ const projects = new Map(); // num -> project
 const visits = new Map();   // id -> visit
 const drits = new Map();    // id -> DRIT test
 const records = new Map();  // id -> field record (location, grid ref, project's own fields)
-let loaded = {projects:false, visits:false, drits:false, records:false};
-let pendingRemote = {projects:false, visits:false, drits:false, records:false};
-let dritError = "", recError = "";
-function colMap(col){ return col==="projects" ? projects : col==="drits" ? drits : col==="records" ? records : visits; }
+const perms = new Map();    // id -> falling or constant head test (collection permTests)
+let loaded = {projects:false, visits:false, drits:false, records:false, perms:false};
+let pendingRemote = {projects:false, visits:false, drits:false, records:false, perms:false};
+let dritError = "", recError = "", permError = "";
+function colMap(col){ return col==="projects" ? projects : col==="drits" ? drits : col==="records" ? records : col==="permTests" ? perms : visits; }
 let syncError = "";
 let myStaff = null, staffState = "", pickTeam = false; // this person's staff record (team, initials)
 const myEmail = () => String((user||{}).email||"").toLowerCase();
@@ -367,7 +387,7 @@ function startFirebase(){
     route();
   });
 }
-function stopListeners(){ unsubs.forEach(f=>f()); unsubs=[]; myStaff=null; staffState=""; if(window.Vehicles) try{ Vehicles.stop(); }catch(e){} projects.clear(); visits.clear(); drits.clear(); records.clear(); loaded={projects:false,visits:false,drits:false,records:false}; }
+function stopListeners(){ unsubs.forEach(f=>f()); unsubs=[]; myStaff=null; staffState=""; if(window.Vehicles) try{ Vehicles.stop(); }catch(e){} projects.clear(); visits.clear(); drits.clear(); records.clear(); perms.clear(); loaded={projects:false,visits:false,drits:false,records:false,perms:false}; }
 function startListeners(){
   const onErr = async e => {
     if(e && e.code==="permission-denied" && !tokenRetried && user){ tokenRetried = true; try{ await user.getIdToken(true); }catch(_){} stopListeners(); startListeners(); return; }
@@ -413,6 +433,17 @@ function startListeners(){
       : "Field records sync problem: " + (e && (e.code||e.message));
     loaded.records = true; paintStatus(); route(true);
   }));
+  // Falling and constant head tests: their own error too.
+  unsubs.push(FB.onSnapshot(FB.query(FB.collection(fdb,"permTests"), FB.where("deleted","==",false)), {includeMetadataChanges:true}, snap => {
+    perms.clear(); snap.forEach(d => perms.set(d.id, {...d.data(), id:d.id}));
+    reapplyPending("permTests", perms);
+    loaded.perms = true; pendingRemote.perms = snap.metadata.hasPendingWrites; permError=""; onData();
+  }, e => {
+    permError = e && e.code==="permission-denied"
+      ? "The database refused access to falling/constant head tests. Publish the updated Firestore rules (they add the permTests collection). Don't record real tests until this clears."
+      : "Falling/constant head sync problem: " + (e && (e.code||e.message));
+    loaded.perms = true; paintStatus(); route(true);
+  }));
 }
 
 /* Edits are applied to memory straight away and written to Firestore after a short pause.
@@ -423,6 +454,7 @@ const BACKUP_KEY = "gasfield.backup";
 let backup = (()=>{ try{ const b=JSON.parse(localStorage.getItem(BACKUP_KEY)||"null"); if(b&&b.projects&&b.visits) return b; }catch(e){} return {projects:{},visits:{}}; })();
 if(!backup.drits) backup.drits = {};
 if(!backup.records) backup.records = {};
+if(!backup.permTests) backup.permTests = {};
 let backupTimer = null;
 function markBackup(col, id){
   const o = colMap(col).get(id); if(!o) return;
@@ -431,12 +463,13 @@ function markBackup(col, id){
 }
 function saveBackup(){ clearTimeout(backupTimer); backupTimer=null; try{ localStorage.setItem(BACKUP_KEY, JSON.stringify(backup)); }catch(e){} }
 function lostRecords(){
-  if(!loaded.projects || !loaded.visits || syncError || pend.size || pendingRemote.projects || pendingRemote.visits) return {projects:[], visits:[], drits:[], records:[]};
+  if(!loaded.projects || !loaded.visits || syncError || pend.size || pendingRemote.projects || pendingRemote.visits) return {projects:[], visits:[], drits:[], records:[], perms:[]};
   const dritsOK = dritOn() && loaded.drits && !dritError && !pendingRemote.drits;
   return { projects: Object.values(backup.projects).filter(b=>!projects.has(b.id)),
            visits: Object.values(backup.visits).filter(b=>!b.deleted && !visits.has(b.id)),
            drits: dritsOK ? Object.values(backup.drits).filter(b=>!b.deleted && !drits.has(b.id)) : [],
-           records: loaded.records && !recError && !pendingRemote.records ? Object.values(backup.records).filter(b=>!b.deleted && !records.has(b.id)) : [] };
+           records: loaded.records && !recError && !pendingRemote.records ? Object.values(backup.records).filter(b=>!b.deleted && !records.has(b.id)) : [],
+           perms: loaded.perms && !permError && !pendingRemote.perms ? Object.values(backup.permTests).filter(b=>!b.deleted && !perms.has(b.id)) : [] };
 }
 const pend = new Map(); // "col/id" -> {col,id,fields}
 let flushTimer = null;
@@ -539,6 +572,7 @@ function curObj(){
   if(cur.kind==="projedit") return curProject();
   if(cur.kind==="drit") return drits.get(cur.dritId);
   if(cur.kind==="rec") return records.get(cur.recId);
+  if(cur.kind==="perm") return perms.get(cur.permId);
   return null;
 }
 // Where an edit to field k on the current screen is stored.
@@ -552,6 +586,7 @@ function editTarget(k){
   if(cur.kind==="projedit") return {col:"projects", id:cur.projNum, path:k};
   if(cur.kind==="drit") return {col:"drits", id:cur.dritId, path:k};
   if(cur.kind==="rec") return {col:"records", id:cur.recId, path:k};
+  if(cur.kind==="perm") return {col:"permTests", id:cur.permId, path:k};
   return null;
 }
 function applyEdit(k, value){
@@ -572,9 +607,9 @@ function bar(title, backHref, mod, backLabel){
 function paintStatus(){
   const s=$("#status"); if(!s) return;
   if(!user || !user.emailVerified){ s.className="status"; s.textContent=""; return; }
-  const recErr = recError && (cur.kind==="rec" || cur.mod==="rec");
-  if(syncError || (dritError && cur.kind==="drit") || recErr){ s.className="status err"; s.textContent="Sync problem"; s.title=syncError||(recErr?recError:dritError); return; }
-  const waiting = pend.size>0 || pendingRemote.projects || pendingRemote.visits || pendingRemote.drits || pendingRemote.records;
+  const recErr = recError && (cur.kind==="rec" || cur.mod==="rec"), permErr = permError && (cur.kind==="perm" || cur.mod==="perm");
+  if(syncError || (dritError && cur.kind==="drit") || recErr || permErr){ s.className="status err"; s.textContent="Sync problem"; s.title=syncError||(recErr?recError:permErr?permError:dritError); return; }
+  const waiting = pend.size>0 || pendingRemote.projects || pendingRemote.visits || pendingRemote.drits || pendingRemote.records || pendingRemote.perms;
   s.className="status";
   if(!waiting) s.textContent = "Synced ✓";
   else s.textContent = navigator.onLine ? "Syncing…" : "On phone · will sync";
@@ -622,9 +657,10 @@ function refreshForm(){
     const v = el.dataset.k==="name" && cur.kind==="loc" ? ((curProject()||projects.get(curVisit().projectNum)).locations[cur.locId]||{}).name : getPath(o, el.dataset.k);
     if((el.value||"") !== String(v??"")) el.value = v ?? "";
   });
-  document.querySelectorAll("main .seg").forEach(seg=>{ const val=o[seg.dataset.set] || SEG_DEFAULTS[seg.dataset.set] || ""; seg.querySelectorAll("button").forEach(b=>b.setAttribute("aria-pressed", String(b.dataset.val===val))); });
+  document.querySelectorAll("main .seg[data-set]").forEach(seg=>{ const val=o[seg.dataset.set] || SEG_DEFAULTS[seg.dataset.set] || ""; seg.querySelectorAll("button").forEach(b=>b.setAttribute("aria-pressed", String(b.dataset.val===val))); });
   paintWarnings(); paintProjWarnings();
   if(cur.kind==="drit") paintDrit();
+  if(cur.kind==="perm") paintPerm();
 }
 function onData(){
   paintStatus();
@@ -632,8 +668,9 @@ function onData(){
   if(!loaded.projects || !loaded.visits) return;
   if(cur.kind==="drit" && !drits.has(cur.dritId)) return route();
   if(cur.kind==="rec" && !records.has(cur.recId)) return route();
+  if(cur.kind==="perm" && !perms.has(cur.permId)) return route();
   if(cur.kind==="rec" && recFieldSig() !== recFieldsShown) return route(true); // fields added or removed elsewhere
-  if(["details","fresh","loc","projedit","drit","rec"].includes(cur.kind) && document.querySelector("main [data-k]")) return refreshForm();
+  if(["details","fresh","loc","projedit","drit","rec","perm"].includes(cur.kind) && document.querySelector("main [data-k]")) return refreshForm();
   if(cur.kind==="home" && $("#plist")) { $("#plist").innerHTML = projectListHTML(cur.mod); return; }
   const a = document.activeElement; if(a && a.matches && a.matches("main input, main textarea")) return; // don't interrupt typing
   if(cur.kind!=="newproj" && cur.kind!=="import" && cur.kind!=="auth") route(true);
@@ -698,7 +735,7 @@ async function verifyContinue(){
 }
 
 /* ---------- Screens: launcher, module homes and projects ---------- */
-let homeSearch = {gas:"", drit:"", rec:""}, showCompleted = {gas:false, drit:false, rec:false};
+let homeSearch = {gas:"", drit:"", rec:"", perm:""}, showCompleted = {gas:false, drit:false, rec:false, perm:false};
 const LAST_MOD_KEY = "gasfield.lastModule";
 function setLastMod(m){ try{ localStorage.setItem(LAST_MOD_KEY, m); }catch(e){} }
 function lastMod(){ try{ const m = localStorage.getItem(LAST_MOD_KEY); return (MODS[m] || m==="veh") ? m : ""; }catch(e){ return ""; } }
@@ -714,23 +751,26 @@ const ICONS = {
   gas:`<svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 44V22h8v22"/><path d="M14 22h20"/><path d="M24 16c-3-3-3-6 0-9"/><path d="M31 15c-2-2-2-4 0-6"/><path d="M17 15c-2-2-2-4 0-6"/><path d="M10 44h28"/></svg>`,
   drit:`<svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="24" cy="12" rx="18" ry="5"/><ellipse cx="24" cy="12" rx="9" ry="2.5"/><path d="M6 12v16c0 2.8 8 5 18 5s18-2.2 18-5V12"/><path d="M24 36v6"/><path d="M18 40l6 4 6-4"/></svg>`,
   veh:`<svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 32V16h24v16"/><path d="M28 21h8l7 7v4h-4"/><path d="M28 32h-6"/><path d="M4 32h4"/><circle cx="13" cy="33" r="4"/><circle cx="34" cy="33" r="4"/></svg>`,
+  perm:`<svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 4v40"/><path d="M31 4v40"/><path d="M17 44h14"/><path d="M17 22h14" stroke-dasharray="3 3"/><path d="M24 26v10"/><path d="M20 32l4 4 4-4"/><path d="M38 10h6"/><path d="M41 7v6"/></svg>`,
   rec:`<svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 4c-6.1 0-11 4.9-11 11 0 8.2 11 19 11 19s11-10.8 11-19c0-6.1-4.9-11-11-11z"/><circle cx="17" cy="15" r="4"/><path d="M33 24h10"/><path d="M33 32h10"/><path d="M27 40h16"/></svg>`
 };
 function renderLauncher(){
   cur={kind:"launcher"};
   bar("Geosphere");
   let h = topNoticesHTML();
-  const lost = lostRecords(), nLost = lost.projects.length + lost.visits.length + lost.drits.length + lost.records.length;
+  const lost = lostRecords(), nLost = lost.projects.length + lost.visits.length + lost.drits.length + lost.records.length + lost.perms.length;
   if(nLost) h += `<a class="item" href="#/restore" style="border-color:var(--warn);margin-bottom:8px"><div class="main"><div class="title">${nLost} record${nLost===1?"":"s"} saved on this phone ${nLost===1?"isn't":"aren't"} in the database</div><div class="sub">Tap to restore them.</div></div><span class="chev">›</span></a>`;
   const ready = loaded.projects && loaded.visits;
   const count = mod => ready ? [...projects.values()].filter(p=>inMod(p,mod) && !modDone(p,mod)).length : null;
   const nGas = count("gas"), nDrit = loaded.drits ? count("drit") : null, nRec = loaded.records ? count("rec") : null, nRun = [...drits.values()].filter(isRunning).length;
+  const nPerm = loaded.perms ? count("perm") : null, nPermRun = [...perms.values()].filter(permIsRunning).length;
   const plural = (n, w) => n===null ? "Loading…" : `${n} ongoing ${w}${n===1?"":"s"}`;
   let vehSub = "Book, take out and return pool vehicles"; try{ const s = window.Vehicles && Vehicles.summary(); if(s) vehSub += " · " + s; }catch(e){}
   const tiles = {
     gas:`<a class="tile" href="#/gas">${ICONS.gas}<div class="main"><div class="title">Gas monitoring</div><div class="sub">Gas and groundwater monitoring visits · ${plural(nGas,"project")}</div></div><span class="chev">›</span></a>`,
     drit:`<a class="tile" href="#/drit">${ICONS.drit}<div class="main"><div class="title">DRIT tests</div><div class="sub">Double ring infiltrometer · ${nRun?`<b style="color:var(--hv-text)">${nRun} running</b> · `:""}${plural(nDrit,"project")}</div></div><span class="chev">›</span></a>`,
     rec:`<a class="tile" href="#/rec">${ICONS.rec}<div class="main"><div class="title">Field records</div><div class="sub">Location, grid reference and your own readings, as an Excel list · ${plural(nRec,"project")}</div></div><span class="chev">›</span></a>`,
+    perm:`<a class="tile" href="#/perm">${ICONS.perm}<div class="main"><div class="title">Falling/Constant Head tests <span class="pill warn-p">WIP</span></div><div class="sub">Borehole permeability · ${nPermRun?`<b style="color:var(--hv-text)">${nPermRun} running</b> · `:""}${plural(nPerm,"project")}</div></div><span class="chev">›</span></a>`,
     veh:`<a class="tile" href="#/veh">${ICONS.veh}<div class="main"><div class="title">Vehicles <span class="pill warn-p">WIP</span></div><div class="sub">${esc(vehSub)}</div></div><span class="chev">›</span></a>`
   };
   const team = myStaff && TEAMS.includes(myStaff.team) ? myStaff.team : "";
@@ -787,13 +827,14 @@ function renderHome(mod){
 }
 function projectListHTML(mod){
   mod = mod || "gas";
-  if(!loaded.projects || !loaded.visits || (mod==="drit" && !loaded.drits) || (mod==="rec" && !loaded.records)) return `<div class="panel empty"><p class="muted">Loading…</p></div>`;
+  if(!loaded.projects || !loaded.visits || (mod==="drit" && !loaded.drits) || (mod==="rec" && !loaded.records) || (mod==="perm" && !loaded.perms)) return `<div class="panel empty"><p class="muted">Loading…</p></div>`;
   const q = homeSearch[mod].trim().toLowerCase();
   const match = p => !q || String(p.fullNo).toLowerCase().includes(q) || String(p.site||"").toLowerCase().includes(q);
   const all = [...projects.values()].filter(p => inMod(p,mod) && match(p));
   const live = all.filter(p=>!modDone(p,mod)), done = all.filter(p=>modDone(p,mod));
   const lastOf = p => { if(mod==="drit"){ const ds=projDrits(p.id); return ds.length ? ds[ds.length-1].date : ""; }
-    if(mod==="rec"){ const rs=projRecords(p.id); return rs.length ? rs[rs.length-1].at : ""; } return lastActivity(p); };
+    if(mod==="rec"){ const rs=projRecords(p.id); return rs.length ? rs[rs.length-1].at : ""; }
+    if(mod==="perm"){ const ts=projPerms(p.id); return ts.length ? ts[ts.length-1].date : ""; } return lastActivity(p); };
   const sortFn = (a,b) => String(lastOf(b)||"").localeCompare(String(lastOf(a)||"")) || String(b.id).localeCompare(String(a.id));
   const gasItem = p => { const vs=projVisits(p.id), last=vs[vs.length-1], pl=plannedVisits(p);
     return `<a class="item" href="#/p/${p.id}"><span class="tag">${esc(p.fullNo)}</span><div class="main"><div class="title">${esc(p.site||"No site name")}</div>
@@ -805,11 +846,15 @@ function projectListHTML(mod){
   const recItem = p => { const rs=projRecords(p.id), last=rs[rs.length-1];
     return `<a class="item" href="#/rp/${p.id}"><span class="tag">${esc(p.fullNo)}</span><div class="main"><div class="title">${esc(p.site||"No site name")}</div>
       <div class="sub">${rs.length} record${rs.length===1?"":"s"}${last?` · last ${esc(fmtDate(last.at,false))}`:""}</div></div><span class="chev">›</span></a>`; };
-  const item = mod==="drit" ? dritItem : mod==="rec" ? recItem : gasItem;
+  const permItem = p => { const ts=projPerms(p.id), last=ts[ts.length-1], nr=ts.filter(permIsRunning).length;
+    return `<a class="item" href="#/hp/${p.id}"><span class="tag">${esc(p.fullNo)}</span><div class="main"><div class="title">${esc(p.site||"No site name")}</div>
+      <div class="sub">${ts.length} test${ts.length===1?"":"s"}${nr?` · ${nr} running`:""}${last?` · last ${esc(fmtDate(last.date,false))}`:""}</div></div><span class="chev">›</span></a>`; };
+  const item = mod==="drit" ? dritItem : mod==="rec" ? recItem : mod==="perm" ? permItem : gasItem;
   let h = "";
   if(mod==="drit" && !q){ h += runningListHTML(); if(dritError) h += `<p class="notice err-notice">${esc(dritError)}</p>`; }
   if(mod==="rec" && recError) h += `<p class="notice err-notice">${esc(recError)}</p>`;
-  const lost = lostRecords(), nLost = lost.projects.length + lost.visits.length + lost.drits.length + lost.records.length;
+  if(mod==="perm" && !q){ h += permRunningListHTML(); if(permError) h += `<p class="notice err-notice">${esc(permError)}</p>`; }
+  const lost = lostRecords(), nLost = lost.projects.length + lost.visits.length + lost.drits.length + lost.records.length + lost.perms.length;
   if(nLost) h += `<a class="item" href="#/restore" style="border-color:var(--warn);margin-top:8px"><div class="main"><div class="title">${nLost} record${nLost===1?"":"s"} saved on this phone ${nLost===1?"isn't":"aren't"} in the database</div><div class="sub">Tap to restore them.</div></div><span class="chev">›</span></a>`;
   h += `<h2>${q?"Matching projects":"Ongoing projects"}</h2>`;
   h += live.length ? `<div class="list">${live.sort(sortFn).map(item).join("")}</div>` : `<div class="panel empty"><p class="muted">${q?"No ongoing projects match.":"No ongoing projects."}</p></div>`;
@@ -819,7 +864,7 @@ function projectListHTML(mod){
   }
   // When searching, also offer matching projects that so far belong only to other tools.
   if(q){ const other = [...projects.values()].filter(p => !inMod(p,mod) && match(p));
-    if(other.length) h += `<h2>Other projects</h2><p class="muted small" style="margin:0 2px 8px">Set up in another tool. Open one to add ${mod==="drit"?"DRIT tests":mod==="rec"?"field records":"gas visits"}.</p><div class="list">${other.sort(sortFn).map(item).join("")}</div>`; }
+    if(other.length) h += `<h2>Other projects</h2><p class="muted small" style="margin:0 2px 8px">Set up in another tool. Open one to add ${mod==="drit"?"DRIT tests":mod==="rec"?"field records":mod==="perm"?"falling or constant head tests":"gas visits"}.</p><div class="list">${other.sort(sortFn).map(item).join("")}</div>`; }
   return h;
 }
 function renderNewProject(mod){
@@ -918,7 +963,7 @@ function renderProjectEdit(p, mod){
   mod = mod || "gas";
   cur={kind:"projedit", projNum:p.id, mod};
   bar("Edit project", MODS[mod].proj(p.id), mod);
-  const done = modDone(p, mod), what = mod==="drit" ? "DRIT tests" : mod==="rec" ? "field records" : "gas monitoring", What = mod==="drit" ? "DRIT tests" : mod==="rec" ? "Field records" : "Gas monitoring";
+  const done = modDone(p, mod), what = mod==="drit" ? "DRIT tests" : mod==="rec" ? "field records" : mod==="perm" ? "falling/constant head tests" : "gas monitoring", What = mod==="drit" ? "DRIT tests" : mod==="rec" ? "Field records" : mod==="perm" ? "Falling/constant head tests" : "Gas monitoring";
   const urlField = (k, label, ph) => `<div class="field wide"><label for="f_${k}">${label} <span class="unit">optional</span></label><input type="text" id="f_${k}" data-k="${k}" value="${esc(p[k])}" inputmode="url" autocapitalize="none" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="${ph}"><p class="warn" id="w_${k}"></p></div>`;
   $("#app").innerHTML = `<div class="panel"><div class="grid">
     <div class="field wide"><label for="pe_no">Full project number</label><input type="text" id="pe_no" value="${esc(p.fullNo)}" autocapitalize="characters" autocomplete="off" autocorrect="off" spellcheck="false">
@@ -1112,10 +1157,10 @@ function renderRestore(){
   cur={kind:"import"};
   bar("Restore from phone", "#/");
   const lost = lostRecords();
-  if(!lost.projects.length && !lost.visits.length && !lost.drits.length && !lost.records.length){ $("#app").innerHTML=`<div class="panel empty"><p>Everything saved on this phone is in the database.</p></div>`; return; }
+  if(!lost.projects.length && !lost.visits.length && !lost.drits.length && !lost.records.length && !lost.perms.length){ $("#app").innerHTML=`<div class="panel empty"><p>Everything saved on this phone is in the database.</p></div>`; return; }
   const pName = n => (projects.get(n)||backup.projects[n]||{}).fullNo || n;
   $("#app").innerHTML = `<p class="small">These were saved on this phone but aren't in the database. That usually means the database refused them, for example while access wasn't set up. If someone deleted a visit on another phone, it can also show here.</p>
-    <div class="panel"><ul style="margin:0;padding-left:20px">${lost.projects.map(b=>`<li>Project ${esc(b.fullNo)} ${esc(b.site||"")}</li>`).join("")}${lost.visits.map(b=>`<li>${esc(pName(b.projectNum))} · ${esc(b.visitNo||"?")} visit · ${esc(fmtDate(b.datetime))}</li>`).join("")}${lost.drits.map(b=>`<li>${esc(pName(b.projectNum))} · DRIT test ${esc(b.location||"")} · ${esc(fmtDate(b.date,false))}</li>`).join("")}${lost.records.map(b=>`<li>${esc(pName(b.projectNum))} · field record ${esc(b.location||"")} · ${esc(fmtDate(b.at))}</li>`).join("")}</ul></div>
+    <div class="panel"><ul style="margin:0;padding-left:20px">${lost.projects.map(b=>`<li>Project ${esc(b.fullNo)} ${esc(b.site||"")}</li>`).join("")}${lost.visits.map(b=>`<li>${esc(pName(b.projectNum))} · ${esc(b.visitNo||"?")} visit · ${esc(fmtDate(b.datetime))}</li>`).join("")}${lost.drits.map(b=>`<li>${esc(pName(b.projectNum))} · DRIT test ${esc(b.location||"")} · ${esc(fmtDate(b.date,false))}</li>`).join("")}${lost.records.map(b=>`<li>${esc(pName(b.projectNum))} · field record ${esc(b.location||"")} · ${esc(fmtDate(b.at))}</li>`).join("")}${lost.perms.map(b=>`<li>${esc(pName(b.projectNum))} · ${b.type==="CH"?"constant":"falling"} head test ${esc(b.hole||"")} · ${esc(fmtDate(b.date,false))}</li>`).join("")}</ul></div>
     <div class="row" style="margin-top:14px"><button class="btn primary" data-act="do-restore">Restore to database</button><button class="btn" data-act="forget-lost">Clear this list</button></div>`;
 }
 function restoreLost(){
@@ -1124,11 +1169,12 @@ function restoreLost(){
   for(const b of lost.visits){ visits.set(b.id, b); FB.setDoc(FB.doc(fdb,"visits",b.id), {...strip(b,"visits"), deleted:false, updatedAt:FB.serverTimestamp(), updatedBy:user.email}, {merge:true}).catch(e=>{ syncError="Couldn't restore: "+(e.code||e.message); paintStatus(); }); }
   for(const b of lost.drits){ drits.set(b.id, b); FB.setDoc(FB.doc(fdb,"drits",b.id), {...strip(b,"drits"), deleted:false, updatedAt:FB.serverTimestamp(), updatedBy:user.email}, {merge:true}).catch(e=>{ dritError="Couldn't restore: "+(e.code||e.message); paintStatus(); }); }
   for(const b of lost.records){ records.set(b.id, b); FB.setDoc(FB.doc(fdb,"records",b.id), {...strip(b,"records"), deleted:false, updatedAt:FB.serverTimestamp(), updatedBy:user.email}, {merge:true}).catch(e=>{ recError="Couldn't restore: "+(e.code||e.message); paintStatus(); }); }
-  toast(`Restoring ${lost.projects.length+lost.visits.length+lost.drits.length+lost.records.length} records`); location.hash="#/";
+  for(const b of lost.perms){ perms.set(b.id, b); FB.setDoc(FB.doc(fdb,"permTests",b.id), {...strip(b,"permTests"), deleted:false, updatedAt:FB.serverTimestamp(), updatedBy:user.email}, {merge:true}).catch(e=>{ permError="Couldn't restore: "+(e.code||e.message); paintStatus(); }); }
+  toast(`Restoring ${lost.projects.length+lost.visits.length+lost.drits.length+lost.records.length+lost.perms.length} records`); location.hash="#/";
 }
 function forgetLost(){
   if(!confirm("Remove these from the list? They won't be restored.")) return;
-  const lost = lostRecords(); lost.projects.forEach(b=>delete backup.projects[b.id]); lost.visits.forEach(b=>delete backup.visits[b.id]); lost.drits.forEach(b=>delete backup.drits[b.id]); lost.records.forEach(b=>delete backup.records[b.id]); saveBackup(); location.hash="#/";
+  const lost = lostRecords(); lost.projects.forEach(b=>delete backup.projects[b.id]); lost.visits.forEach(b=>delete backup.visits[b.id]); lost.drits.forEach(b=>delete backup.drits[b.id]); lost.records.forEach(b=>delete backup.records[b.id]); lost.perms.forEach(b=>delete backup.permTests[b.id]); saveBackup(); location.hash="#/";
 }
 function importLegacy(id){
   const old = legacyVisits().find(v=>v.id===id); if(!old) return;
@@ -1583,13 +1629,13 @@ function dritRemoveRun(runId){
   applyEdit(`runs.${runId}.removed`, true); flush(); route(true);
 }
 async function dritGps(){
-  const d = cur.kind==="rec" ? records.get(cur.recId) : curDrit(), msg = $("#gps_msg"); if(!d || !msg) return;
+  const d = cur.kind==="rec" ? records.get(cur.recId) : cur.kind==="perm" ? perms.get(cur.permId) : curDrit(), msg = $("#gps_msg"); if(!d || !msg) return;
   if(!window.getGridRef){ msg.textContent = "The location code isn't loaded. Open the app once with signal."; return; }
   msg.className = "small"; msg.textContent = "Finding your position…";
   try{
     const forId = d.id;
     const g = await getGridRef(acc=>{ const m=$("#gps_msg"); if(m) m.textContent = `Finding your position… ±${acc} m so far`; });
-    if(cur.dritId!==forId && cur.recId!==forId){ toast("Position found, but you'd moved to another page, so it wasn't saved."); return; }
+    if(cur.dritId!==forId && cur.recId!==forId && cur.permId!==forId){ toast("Position found, but you'd moved to another page, so it wasn't saved."); return; }
     applyEdit("gridRef", g.gridRef); applyEdit("gps", {lat:g.lat, lon:g.lon, accuracy:g.accuracy, at:g.at}); flush();
     const inp = $("#f_gridRef"); if(inp) inp.value = g.gridRef;
     const m = $("#gps_msg"); if(m){ m.className = "muted small"; m.textContent = `From phone GPS at ${hhmm(new Date(g.at))}, ±${g.accuracy} m.${g.accuracy>15?" That's rough; try again away from buildings and trees.":""}`; }
@@ -1633,10 +1679,12 @@ function bindEmailTo(){
 }
 document.addEventListener("input", e=>{
   if(e.target.id==="drit_level"){ const w=$("#drit_level_w"); if(w) w.textContent=""; return; }
+  if(e.target.id==="perm_dip" || e.target.id==="perm_extra"){ const w=$("#"+e.target.id+"_w"); if(w) w.textContent=""; return; }
   const k = e.target.dataset && e.target.dataset.k; if(!k) return;
   applyEdit(k, e.target.value);
   if(cur.kind==="loc" && k==="name"){ const h=$("#bar h1"); if(h) h.textContent=e.target.value||"Unnamed"; }
   if(cur.kind==="drit"){ if(k==="location"){ const h=$("#bar h1"); if(h) h.textContent=e.target.value||"DRIT test"; } paintDrit(); }
+  if(cur.kind==="perm"){ if(k==="hole" || k==="baseDepth"){ const h=$("#bar h1"), t=perms.get(cur.permId); if(h && t) h.textContent=permTitle(t); } paintPerm(); }
   if(cur.kind==="rec" && k==="location"){ const h=$("#bar h1"); if(h) h.textContent=e.target.value||"New record";
     const b=$('[data-act="next-rec"]'), n=nextLocName(e.target.value); if(b) b.textContent = "Next record" + (n ? ` (${n})` : ""); }
   paintWarnings(); paintProjWarnings();
@@ -1654,6 +1702,7 @@ document.addEventListener("change", e=>{
   flush();
 });
 document.addEventListener("keydown", e=>{
+  if(e.key==="Enter" && (e.target.id==="perm_dip" || e.target.id==="perm_extra")){ e.preventDefault(); const b=$(e.target.id==="perm_dip" ? '[data-act="perm-save-dip"]' : '[data-act="perm-stop-confirm"]'); if(b) b.click(); return; }
   if(e.key==="Enter" && e.target.id==="drit_level"){ e.preventDefault(); const b=document.querySelector(`#drit_ctrl [data-act="${e.target.dataset.levelAct}"]`); if(b) b.click(); return; }
   if(e.key!=="Enter" || !e.target.matches("input[data-k]")) return;
   e.preventDefault(); const ins=[...document.querySelectorAll("main input[data-k], main textarea[data-k]")]; const i=ins.indexOf(e.target);
@@ -1694,6 +1743,7 @@ document.addEventListener("click", e=>{
   else if(act==="create-project") createProject();
   else if(act==="toggle-project-done"){
     if(cur.mod==="drit"){ applyEdit("dritCompleted", !dritDone(p)); flush(); toast(dritDone(p)?"DRIT tests marked completed":"DRIT tests reopened"); }
+    else if(cur.mod==="perm"){ applyEdit("permCompleted", !permDone(p)); flush(); toast(permDone(p)?"Falling/constant head tests marked completed":"Falling/constant head tests reopened"); }
     else if(cur.mod==="rec"){ applyEdit("recCompleted", !recDone(p)); flush(); toast(recDone(p)?"Field records marked completed":"Field records reopened"); }
     else { applyEdit("gasCompleted", !gasDone(p)); flush(); toast(gasDone(p)?"Gas monitoring marked completed":"Gas monitoring reopened"); }
     route(); }
@@ -1718,7 +1768,8 @@ document.addEventListener("click", e=>{
   else if(act==="drit-finish") dritFinish(true);
   else if(act==="drit-reopen") dritFinish(false);
   else if(act==="drit-remove-run") dritRemoveRun(btn.dataset.run);
-  else if(act==="drit-gps" || act==="rec-gps") dritGps();
+  else if(act==="drit-gps" || act==="rec-gps" || act==="perm-gps") dritGps();
+  else if(act.startsWith("perm-") || act==="new-perm" || act==="toggle-finished-perms") permAction(act, btn, p);
   else if(act==="new-rec") newRecord(p);
   else if(act==="next-rec"){ const r=records.get(cur.recId); if(r) newRecord(projects.get(r.projectNum), r); }
   else if(act==="add-rec-field") addRecField(p);
@@ -1740,6 +1791,11 @@ function slideDone(act){
     const r = records.get(cur.recId); if(!r) return false;
     r.deleted = true; queueUpdate("records", r.id, "deleted", true); flush(); saveBackup(); records.delete(r.id);
     location.hash = `#/rp/${r.projectNum}`; toast("Record deleted"); return true;
+  }
+  if(act==="del-perm"){
+    const t = perms.get(cur.permId); if(!t) return false;
+    t.deleted = true; queueUpdate("permTests", t.id, "deleted", true); flush(); saveBackup(); perms.delete(t.id); permPending = null; permStopping = null;
+    location.hash = `#/hp/${t.projectNum}`; toast("Test deleted"); return true;
   }
   if(act==="del-drit"){
     const d = drits.get(cur.dritId); if(!d) return false;
@@ -1909,6 +1965,407 @@ function exportRecords(p, mode){
     [`Field records attached: ${name}`, "", `Project: ${p.fullNo}`, `Site: ${p.site||"–"}`, `Records: ${rs.length}`, `Fields: ${["Location","Grid reference",...fs.map(fieldLabel)].join(", ")}`]);
 }
 
+/* ---------- Falling and constant head tests ---------- */
+// One test per borehole and depth, made up of runs. A test is started as falling head or constant head
+// (usually one or the other), but a run of the other type can still be added.
+// Falling head run: Start when the casing is full, then "Dip now" holds the time while the depth is typed.
+// Constant head run: Start once the head is steady, then one tap each time the IBC drops by a mark.
+// Times are stored as seconds from the start of the run, so the clock keeps going if the phone locks.
+// Depths are dipped from the top of casing (m btoc); the borehole depth is m bgl; stick-up converts between them.
+const PERM_SCHED = [30,60,90,120,180,240,300,360,480,600,900,1200,1500,1800,2400,3000,3600]; // then every 15 min
+const PERM_LABEL = {FH:"Falling head", CH:"Constant head"};
+const PERM_INT_KEY = "gasfield.permInterval";
+let permPending = null, permStopping = null, permSigShown = "", permFocus = "", permBeeped = "", showFinishedPerms = false, permLastTap = 0;
+function projPerms(num){ return [...perms.values()].filter(t=>t.projectNum===num).sort((a,b)=>String(a.date).localeCompare(String(b.date)) || (a.created||0)-(b.created||0)); }
+function permRuns(t){ return Object.entries(t.runs||{}).filter(([,r])=>r && !r.removed).map(([id,r])=>({id,...r})).sort((a,b)=>(a.n||0)-(b.n||0)); }
+function permRows(r){ const m = r.type==="CH" ? r.taps : r.readings; return Object.entries(m||{}).filter(([,x])=>x && !x.removed).map(([id,x])=>({id,...x})).sort((a,b)=>(a.t||0)-(b.t||0)); }
+function runState(r){ return !r ? "none" : !r.startMs ? "ready" : !r.endMs ? "running" : "ended"; }
+function permLast(t){ const rs = permRuns(t); return rs[rs.length-1] || null; }
+function permIsRunning(t){ const r = permLast(t); return !t.finished && runState(r)==="running" && Date.now()-r.startMs < 24*3600e3; }
+function permTitle(t){ const d = num(t.baseDepth); return [t.hole||"", d!==null ? d.toFixed(2)+" m" : ""].filter(Boolean).join(" ") || "New test"; }
+function fmtT(sec){ return fmtElapsed((sec||0)*1000); }
+function runSecs(r){ return r && r.startMs ? ((r.endMs||Date.now()) - r.startMs)/1000 : 0; }
+function permNextDue(lastT){ for(const s of PERM_SCHED) if(s > lastT+5) return s; let s = 3600; while(s <= lastT+5) s += 900; return s; }
+function waterCol(t, dip){ const b=num(t.baseDepth), su=num(t.stickUp)||0, d=num(dip); return b===null||d===null ? null : b+su-d; }
+function fmtM(v){ return v===null||v===undefined||!isFinite(v) ? "–" : v.toFixed(2); }
+function permInterval(){ try{ return localStorage.getItem(PERM_INT_KEY) || "50"; }catch(e){ return "50"; } }
+function headText(r){ return r.headMode==="lower" ? (isNum(r.headDip) ? `${parseFloat(r.headDip).toFixed(2)} m below top of casing` : "below top of casing (level not entered)") : "top of casing"; }
+function permSig(t){ return JSON.stringify([permRuns(t).map(r=>[r.id, runState(r), r.type, r.headMode||"", permRows(r).map(x=>x.id)]), !!t.finished,
+  permPending&&permPending.runId, permStopping&&permStopping.runId]); }
+// Constant head: flow for each interval between taps (the first from the start of timing).
+function chIntervals(r){ const out=[]; let pv=0, pt=0;
+  for(const x of permRows(r)){ const dv=(x.v||0)-pv, dt=(x.t||0)-pt; out.push({...x, dv, dt, q: dt>0 ? dv/dt*60 : null}); pv=x.v||0; pt=x.t||0; }
+  return out; }
+// Steady check on the last 4 full intervals: flow in the first two against the last two, steady within ±10%.
+function chSteady(r){
+  const iv = chIntervals(r).filter(x=>x.q!==null && !x.part); if(iv.length<4) return null;
+  const w = iv.slice(-4), q = xs => xs.reduce((s,x)=>s+x.dv,0) / xs.reduce((s,x)=>s+x.dt,0) * 60;
+  const qa = q(w.slice(0,2)), qb = q(w.slice(2)), change = qa ? (qb-qa)/qa*100 : null;
+  return {q:q(w), change, steady: change!==null && Math.abs(change)<=10};
+}
+// Phone feedback: a vibration and a short beep (where the phone allows it).
+let permAudio = null;
+function permAudioInit(){ try{ if(!permAudio){ const A = window.AudioContext || window.webkitAudioContext; if(A) permAudio = new A(); } if(permAudio && permAudio.state==="suspended") permAudio.resume(); }catch(e){} }
+function permBeep(){
+  try{ if(navigator.vibrate) navigator.vibrate([250,120,250]); }catch(e){}
+  try{ if(!permAudio) return; const o = permAudio.createOscillator(), g = permAudio.createGain(); o.frequency.value = 880; g.gain.value = 0.25;
+    o.connect(g); g.connect(permAudio.destination); o.start(); o.stop(permAudio.currentTime + 0.35); }catch(e){}
+}
+// Keep the screen on while a run is open on screen.
+let permWake = null;
+async function permWakeSync(){
+  const t = cur.kind==="perm" ? perms.get(cur.permId) : null, want = !!(t && runState(permLast(t))==="running" && !document.hidden);
+  try{
+    if(want && !permWake && navigator.wakeLock){ permWake = await navigator.wakeLock.request("screen"); permWake.addEventListener("release", ()=>{ permWake = null; }); }
+    else if(!want && permWake){ const w = permWake; permWake = null; await w.release(); }
+  }catch(e){ permWake = null; }
+}
+document.addEventListener("visibilitychange", ()=>{ if(!document.hidden) permWakeSync(); });
+
+/* Lists */
+function permRunningListHTML(){
+  const list = [...perms.values()].filter(permIsRunning).sort((a,b)=>(a.created||0)-(b.created||0));
+  if(!list.length) return "";
+  return `<h2>Tests running</h2><div class="list">${list.map(t=>{ const p = projects.get(t.projectNum), r = permLast(t);
+    return `<a class="item" href="#/h/${t.id}"><span class="tag">${esc(permTitle(t))}</span><div class="main"><div class="title">${esc(p?p.fullNo:t.projectNum)}</div>
+      <div class="sub">Run ${r.n} · ${PERM_LABEL[r.type].toLowerCase()} · <span data-since="${r.startMs}">${fmtElapsed(Date.now()-r.startMs)}</span></div></div><span class="chev">›</span></a>`; }).join("")}</div>`;
+}
+function renderPermProject(p){
+  cur={kind:"hproject", projNum:p.id, mod:"perm"};
+  setLastMod("perm");
+  bar(p.fullNo, "#/perm", "perm");
+  const ts = projPerms(p.id).slice().reverse(), open = ts.filter(t=>!t.finished), fin = ts.filter(t=>t.finished);
+  const item = t => { const rs = permRuns(t), done = rs.filter(r=>runState(r)==="ended").length;
+    const status = permIsRunning(t) ? "Running" : t.finished ? "Finished" : "Not finished";
+    const types = [...new Set(rs.map(r=>r.type))].map(x=>PERM_LABEL[x].toLowerCase()).join(" + ") || PERM_LABEL[t.type||"FH"].toLowerCase();
+    return `<a class="item" href="#/h/${t.id}"><span class="tag">${esc(permTitle(t))}</span><div class="main"><div class="title">${esc(fmtDate(t.date,false))}</div>
+      <div class="sub">${status} · ${esc(types)} · ${done} run${done===1?"":"s"} recorded</div></div><span class="chev">›</span></a>`; };
+  let h = projSummaryHTML(p, "perm");
+  h += `<div class="row" style="margin:14px 0 4px"><button class="btn primary" data-act="new-perm" data-type="FH">New falling head test</button><button class="btn primary" data-act="new-perm" data-type="CH">New constant head test</button></div>`;
+  h += `<h2>Tests</h2>`;
+  if(permError) h += `<p class="notice err-notice">${esc(permError)}</p>`;
+  if(!ts.length) h += `<div class="panel empty"><p class="muted">No tests yet. One test per borehole and depth; it can have several runs.</p></div>`;
+  else {
+    h += open.length ? `<div class="list">${open.map(item).join("")}</div>`
+      : `<div class="panel empty"><p class="muted">No tests in progress. ${fin.length} finished test${fin.length===1?"":"s"} ${showFinishedPerms?"below":"hidden"}.</p></div>`;
+    if(fin.length){
+      h += `<button class="btn block" style="margin-top:12px" data-act="toggle-finished-perms">${showFinishedPerms?"Hide":"Show"} finished tests (${fin.length})</button>`;
+      if(showFinishedPerms) h += `<div class="list" style="margin-top:8px">${fin.map(item).join("")}</div>`;
+    }
+  }
+  h += switchHTML(p, "perm");
+  $("#app").innerHTML = h;
+}
+function newRunObj(n, type){
+  return type==="CH" ? {n, type:"CH", interval:permInterval(), headMode:"top", headDip:"", preVol:"", taps:{}}
+                     : {n, type:"FH", startDip:"0.00", readings:{}};
+}
+function newPerm(p, type){
+  if(!p) return;
+  type = type==="CH" ? "CH" : "FH";
+  markMod(p, "perm");
+  const id = uid(), rid = "r"+uid();
+  createDoc("permTests", id, {projectNum:p.id, type, hole:"", baseDepth:"", casingDia:"80", stickUp:"0.00", groundwater:"", date:todayStr(),
+    by:initials(user.displayName), w3w:"", gridRef:"", gps:null, remarks:"", runs:{[rid]:newRunObj(1, type)}, finished:false, created:Date.now(), deleted:false});
+  flush(); permPending = null; permStopping = null; permFocus = "f_hole"; location.hash = `#/h/${id}`;
+}
+
+/* Test page */
+function permStripHTML(t){
+  const others = [...perms.values()].filter(x=>x.id!==t.id && permIsRunning(x));
+  if(!others.length) return "";
+  return `<div class="strip" aria-label="Other tests running">${others.map(x=>{ const r = permLast(x);
+    return `<a href="#/h/${x.id}"><span class="tag">${esc(permTitle(x))}</span><span>Run ${r.n} · <span data-since="${r.startMs}">${fmtElapsed(Date.now()-r.startMs)}</span></span></a>`; }).join("")}</div>`;
+}
+const numAttrs = 'inputmode="decimal" autocomplete="off" autocorrect="off" spellcheck="false"';
+function removeRunLink(r){ return `<p class="small" style="margin:12px 0 0;text-align:center"><button class="linkbtn" data-act="perm-remove-run" data-run="${r.id}">Remove run ${r.n}</button></p>`; }
+function addRunBtns(t, n, type){
+  type = type || t.type || "FH"; const other = type==="CH" ? "FH" : "CH";
+  return `<div class="row" style="margin-top:12px"><button class="btn hv" data-act="perm-add-run" data-type="${type}">Set up run ${n}</button><button class="btn" data-act="perm-finish">Finish test</button></div>
+    <p class="small" style="margin:10px 0 0;text-align:center"><button class="linkbtn" data-act="perm-add-run" data-type="${other}">Add a ${PERM_LABEL[other].toLowerCase()} run instead</button></p>`;
+}
+// The live numbers inside the control panel; redrawn every second while a run is going.
+function permStatsHTML(t, r){
+  const st = runState(r);
+  if(r.type==="CH"){
+    const rows = permRows(r), iv = chIntervals(r), last = iv[iv.length-1], tot = last ? last.v : 0, s = chSteady(r), step = num(r.interval);
+    if(st==="running"){
+      const lastMs = r.startMs + (last ? last.t : 0)*1000;
+      return `<p class="small" style="margin:0 0 4px">Total <b>${tot} L</b> in ${rows.length} tap${rows.length===1?"":"s"}${step?` · next mark <b>${tot+step} L</b>`:""}</p>
+        <p class="small" style="margin:0 0 4px">Since last ${last?"tap":"start"} <b data-since="${lastMs}">${fmtElapsed(Date.now()-lastMs)}</b>${last&&last.q!==null?` · last interval <b>${last.q.toFixed(1)} L/min</b>`:""}</p>
+        <p class="small" style="margin:0 0 4px">${s ? (s.steady ? `<span class="pill ok-p">Steady</span> ${s.q.toFixed(1)} L/min over the last 4 (${s.change>0?"+":""}${s.change.toFixed(0)}%)`
+          : `<span class="pill warn-p">Not steady yet</span> flow changed ${s.change>0?"+":""}${s.change.toFixed(0)}% over the last 4`) : `<span class="muted">Steady check after 4 taps.</span>`}</p>
+        <p class="muted small" style="margin:0 0 12px">Head held at ${esc(headText(r))}.</p>`;
+    }
+    const secs = runSecs(r);
+    return `<p class="small" style="margin:0 0 4px"><b>${tot} L</b> in ${fmtT(secs)} · ${rows.length} tap${rows.length===1?"":"s"}${filled(r.preVol)?` · ${esc(r.preVol)} L run in before timing`:""}</p>
+      <p class="small" style="margin:0">${s ? `${s.steady?`<span class="pill ok-p">Steady</span>`:`<span class="pill warn-p">Not steady</span>`} ${s.q.toFixed(1)} L/min (${(s.q/60).toFixed(3)} L/s) over the last 4 intervals, ${s.change>0?"+":""}${s.change.toFixed(0)}%`
+        : `<span class="muted">Fewer than 4 full intervals, so no steady flow worked out.</span>`}</p>`;
+  }
+  const rows = permRows(r), last = rows[rows.length-1];
+  if(st==="running"){
+    const el = runSecs(r), due = permNextDue(last ? last.t : 0), wc = waterCol(t, last ? last.d : r.startDip);
+    const dueLine = el >= due ? `<p class="due">Reading due (${fmtT(due)})</p>`
+      : `<p class="small" style="margin:0 0 4px">Next reading at <b>${fmtT(due)}</b> · in <b>${fmtT(due-el)}</b></p>`;
+    const lastLine = last ? `Last: <b>${esc(last.d)} m</b> at ${fmtT(last.t)}` : `Start level <b>${esc(r.startDip||"0.00")} m</b>`;
+    return `${dueLine}<p class="small" style="margin:0 0 12px">${lastLine}${wc!==null?` · water column <b>${fmtM(wc)} m</b>`:filled(t.baseDepth)?"":` · <span class="muted">enter the borehole depth to see the water column</span>`}</p>
+      ${wc!==null && wc<=0.02 ? `<p class="notice" style="margin:0 0 12px">The water is at the base. End the run.</p>` : ""}`;
+  }
+  const wc0 = waterCol(t, r.startDip), wc1 = last ? waterCol(t, last.d) : null;
+  return `<p class="small" style="margin:0">${rows.length} reading${rows.length===1?"":"s"} over ${fmtT(last ? last.t : 0)}${last?` · ${esc(r.startDip||"0.00")} → ${esc(last.d)} m btoc`:""}${wc0!==null&&wc1!==null?` · water column ${fmtM(wc0)} → ${fmtM(wc1)} m`:""}</p>`;
+}
+function fhReadyHTML(t, r, tag){
+  return `<p class="lbl">${tag} · ready</p>
+    <p style="margin:4px 0 12px">Fill the casing, then tap Start the moment you stop pouring.</p>
+    <div class="field" style="margin:0 0 12px"><label for="f_sd_${r.id}">Water level at start <span class="unit">m below top of casing</span></label>
+      <input id="f_sd_${r.id}" data-k="runs.${r.id}.startDip" type="text" ${numAttrs} enterkeyhint="done" value="${esc(r.startDip)}">
+      <p class="muted small" style="margin:4px 0 0">0.00 = full to the top.</p></div>
+    <button class="btn hv block bigbtn" data-act="perm-start">Start run ${r.n}</button>${removeRunLink(r)}`;
+}
+function fhRunHTML(t, r, tag){
+  const pend = permPending && permPending.runId===r.id;
+  const box = pend
+    ? `<div class="pendbox"><p class="lbl">Reading at <b style="color:var(--ink)">${fmtT(permPending.t)}</b></p>
+        <div class="field" style="margin:6px 0 10px"><label for="perm_dip">Depth to water <span class="unit">m below top of casing</span></label>
+          <input id="perm_dip" type="text" ${numAttrs} enterkeyhint="done" placeholder="e.g. 3.30"><p class="warn" id="perm_dip_w"></p></div>
+        <div class="row"><button class="btn hv" data-act="perm-save-dip">Save reading</button><button class="btn" data-act="perm-cancel-dip">Cancel</button></div></div>`
+    : `<button class="btn hv block bigbtn" data-act="perm-dip">Dip now</button>
+       <p class="muted small" style="margin:6px 0 0">Tap as you take the dip. The time is held while you type the depth.</p>`;
+  return `<p class="lbl">${tag} · running</p><div class="timer"><span data-since="${r.startMs}">${fmtElapsed(Date.now()-r.startMs)}</span></div>
+    <div id="perm_stats">${permStatsHTML(t, r)}</div>${box}
+    ${pend ? "" : `<div class="row" style="margin-top:14px"><button class="btn" data-act="perm-end">End run ${r.n}</button></div>`}`;
+}
+function chReadyHTML(t, r, tag){
+  const lower = r.headMode==="lower";
+  return `<p class="lbl">${tag} · ready</p>
+    <p style="margin:4px 0 12px">Top up until the water level holds steady. Tap Start when it does, then tap the big button each time the IBC drops by one mark.</p>
+    <div class="grid">
+      <div class="field"><label for="f_iv_${r.id}">Volume per tap <span class="unit">L</span></label><input id="f_iv_${r.id}" data-k="runs.${r.id}.interval" type="text" ${numAttrs} value="${esc(r.interval)}"></div>
+      <div class="field"><label for="f_pv_${r.id}">Run in before timing <span class="unit">L</span></label><input id="f_pv_${r.id}" data-k="runs.${r.id}.preVol" type="text" ${numAttrs} placeholder="optional" value="${esc(r.preVol)}"></div>
+      <div class="field wide"><label>Water level held at</label><div class="seg" role="group"><button type="button" data-act="perm-head" data-val="top" aria-pressed="${!lower}">Top of casing</button><button type="button" data-act="perm-head" data-val="lower" aria-pressed="${lower}">Lower</button></div></div>
+      ${lower?`<div class="field wide"><label for="f_hd_${r.id}">Level held at <span class="unit">m below top of casing</span></label><input id="f_hd_${r.id}" data-k="runs.${r.id}.headDip" type="text" ${numAttrs} placeholder="e.g. 0.50" value="${esc(r.headDip)}"></div>`:""}
+    </div>
+    <button class="btn hv block bigbtn" style="margin-top:14px" data-act="perm-start">Head steady · start run ${r.n}</button>${removeRunLink(r)}`;
+}
+function chRunHTML(t, r, tag){
+  const step = num(r.interval);
+  if(permStopping && permStopping.runId===r.id) return `<p class="lbl">${tag} · stopping</p><p style="margin:4px 0 10px">Stopped at <b>${fmtT(permStopping.t)}</b>.</p>
+    <div class="field" style="margin:0 0 10px"><label for="perm_extra">Water added since the last tap <span class="unit">L, optional</span></label>
+      <input id="perm_extra" type="text" ${numAttrs} enterkeyhint="done" placeholder="e.g. 20">
+      <p class="muted small" style="margin:4px 0 0">Read it off the IBC. Leave blank if it stopped on a mark or you can't tell.</p><p class="warn" id="perm_extra_w"></p></div>
+    <div class="row"><button class="btn hv" data-act="perm-stop-confirm">End run ${r.n}</button><button class="btn" data-act="perm-stop-cancel">Keep going</button></div>`;
+  const rows = permRows(r);
+  return `<p class="lbl">${tag} · running</p><div class="timer"><span data-since="${r.startMs}">${fmtElapsed(Date.now()-r.startMs)}</span></div>
+    <div id="perm_stats">${permStatsHTML(t, r)}</div>
+    <button class="btn hv block tapbtn" data-act="perm-tap">${step?`+${step} L`:"Tap"}<small>Tap at each IBC mark</small></button>
+    <div class="row" style="margin-top:12px"><button class="btn" data-act="perm-undo" ${rows.length?"":"disabled"}>Undo last tap</button><button class="btn" data-act="perm-stop">Stop run</button></div>`;
+}
+function permCtrlHTML(t){
+  const r = permLast(t), st = runState(r);
+  if(t.finished) return `<p class="lbl">Test finished</p><p class="small" style="margin:4px 0 10px">${permRuns(t).filter(x=>runState(x)==="ended").length} run(s) recorded. Reopen to add another run.</p>
+    <button class="btn block" data-act="perm-reopen">Reopen test</button>`;
+  if(st==="none") return `<p class="lbl">No runs</p>${addRunBtns(t, 1)}`;
+  const tag = `Run ${r.n} · ${PERM_LABEL[r.type].toLowerCase()}`;
+  if(st==="ready") return r.type==="CH" ? chReadyHTML(t, r, tag) : fhReadyHTML(t, r, tag);
+  if(st==="running") return r.type==="CH" ? chRunHTML(t, r, tag) : fhRunHTML(t, r, tag);
+  return `<p class="lbl">${tag} · ended</p><div id="perm_stats" style="margin-top:6px">${permStatsHTML(t, r)}</div>${addRunBtns(t, r.n+1, r.type)}`;
+}
+// A run's readings, newest at the bottom. Depths can be corrected; any reading can be removed.
+function permRunCardHTML(t, r, isLast){
+  const st = runState(r), rows = permRows(r);
+  const rm = x => `<button class="xbtn" data-act="perm-remove-row" data-run="${r.id}" data-row="${x.id}" aria-label="Remove the reading at ${fmtT(x.t)}">×</button>`;
+  let body;
+  if(r.type==="CH"){
+    const iv = chIntervals(r);
+    body = `<div class="grid" style="margin-bottom:10px">
+        <div class="field"><label for="c_iv_${r.id}">Volume per tap <span class="unit">L</span></label><input id="c_iv_${r.id}" data-k="runs.${r.id}.interval" type="text" ${numAttrs} value="${esc(r.interval)}"></div>
+        <div class="field"><label for="c_pv_${r.id}">Run in before <span class="unit">L</span></label><input id="c_pv_${r.id}" data-k="runs.${r.id}.preVol" type="text" ${numAttrs} value="${esc(r.preVol)}"></div>
+        <p class="muted small" style="grid-column:1/-1;margin:0">Head held at ${esc(headText(r))}.${st==="running"?" A new volume per tap applies from the next tap.":""}</p></div>
+      ${iv.length ? `<table class="rt"><thead><tr><th>#</th><th>Time</th><th>Total L</th><th>L/min</th><th></th></tr></thead><tbody>
+        <tr class="muted"><td>0</td><td>0:00</td><td>0</td><td></td><td></td></tr>
+        ${iv.map((x,i)=>`<tr><td>${i+1}</td><td>${fmtT(x.t)}</td><td>${x.v}${x.part?` <span class="muted">(part)</span>`:""}</td><td>${x.q!==null?x.q.toFixed(1):"–"}</td><td>${rm(x)}</td></tr>`).join("")}</tbody></table>`
+        : `<p class="muted small" style="margin:0">${st==="ready"?"Not started.":"No taps yet."}</p>`}`;
+  } else {
+    body = st==="ready" ? `<p class="muted small" style="margin:0">Not started.</p>` : `<table class="rt"><thead><tr><th>Time</th><th>Depth <span class="unit">m btoc</span></th><th>Water col. <span class="unit">m</span></th><th></th></tr></thead><tbody>
+      <tr><td>0:00</td><td><input class="cell" data-k="runs.${r.id}.startDip" type="text" ${numAttrs} value="${esc(r.startDip)}" aria-label="Start level"></td><td id="wc_${r.id}_start">${fmtM(waterCol(t, r.startDip))}</td><td></td></tr>
+      ${rows.map(x=>`<tr><td>${fmtT(x.t)}</td><td><input class="cell" data-k="runs.${r.id}.readings.${x.id}.d" type="text" ${numAttrs} value="${esc(x.d)}" aria-label="Depth at ${fmtT(x.t)}"></td><td id="wc_${r.id}_${x.id}">${fmtM(waterCol(t, x.d))}</td><td>${rm(x)}</td></tr>`).join("")}
+      </tbody></table>`;
+  }
+  const status = st==="running" ? `<span class="pill warn-p">Running</span>` : st==="ready" ? `<span class="pill mute-p">Ready</span>` : "";
+  return `<div class="runcard${st==="running"?" open":""}" id="prun_${r.id}"><div class="runhead"><b>Run ${r.n}</b><span class="muted small">${PERM_LABEL[r.type]}</span>${status}<span style="flex:1"></span>
+      ${isLast && st==="ended" && !t.finished ? `<button class="linkbtn small" data-act="perm-remove-run" data-run="${r.id}">Remove run</button>` : ""}</div>
+    ${st==="ended" ? `<div class="calc" id="psum_${r.id}" style="margin:0 0 10px">${permStatsHTML(t, r)}</div>` : ""}${body}</div>`;
+}
+function renderPerm(t){
+  if(cur.kind!=="perm" || cur.permId!==t.id){ permPending = null; permStopping = null; }
+  cur = {kind:"perm", permId:t.id, projNum:t.projectNum, mod:"perm"};
+  setLastMod("perm");
+  const p = projects.get(t.projectNum), rs = permRuns(t);
+  bar(permTitle(t), `#/hp/${t.projectNum}`, "perm");
+  const fld = (k, label, unit, extra, wide) => `<div class="field${wide?" wide":""}"><label for="f_${k}">${label}${unit?` <span class="unit">${unit}</span>`:""}</label><input id="f_${k}" data-k="${k}" type="text" value="${esc(t[k])}" autocomplete="off" autocorrect="off" spellcheck="false" ${extra||""}></div>`;
+  const details = `<h2>Test details</h2><div class="panel"><div class="grid">
+    <div class="field wide"><label>Project</label><p style="margin:0"><span class="tag">${esc(p?p.fullNo:t.projectNum)}</span> ${esc(p&&p.site||"")}</p></div>
+    ${fld("hole","Borehole","",'autocapitalize="characters" placeholder="e.g. BH101"')}
+    ${fld("baseDepth","Depth of borehole","m bgl",'inputmode="decimal" placeholder="e.g. 5.00"')}
+    ${fld("casingDia","Casing internal diameter","mm",'inputmode="decimal"')}
+    ${fld("stickUp","Casing stick-up","m above ground",'inputmode="decimal"')}
+    <p class="muted small" style="grid-column:1/-1;margin:-4px 0 0">Depths are dipped from the top of the casing. Stick-up is 0.00 if the casing is cut off at ground level.</p>
+    <div class="field wide"><label for="f_groundwater">Groundwater</label><input id="f_groundwater" data-k="groundwater" type="text" value="${esc(t.groundwater)}" autocomplete="off" placeholder="e.g. Not encountered, or strike at 4.20 m">
+      <div class="chips"><button type="button" class="chip" data-chip="Not encountered" data-for="groundwater">Not encountered</button></div></div>
+    <div class="field"><label for="f_date">Test date</label><input id="f_date" data-k="date" type="date" value="${esc(t.date)}"></div>
+    ${fld("by","Undertaken by","",'autocapitalize="characters" placeholder="Initials"')}
+    <div class="field wide"><label for="f_gridRef">Grid reference</label><div class="addrow"><input id="f_gridRef" data-k="gridRef" type="text" value="${esc(t.gridRef)}" autocapitalize="characters" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="e.g. TM 44521 61987"><button class="btn hv" data-act="perm-gps">Get</button></div>
+      <p class="muted small" id="gps_msg" style="margin:4px 0 0">${t.gps&&t.gps.accuracy?`From phone GPS at ${esc(hhmm(new Date(t.gps.at)))}, ±${esc(t.gps.accuracy)} m.`:"Stand at the borehole and tap Get. Uses your location; works without signal but can take up to 20 seconds."}</p></div>
+    <div class="field wide"><label for="f_w3w">what3words <span class="unit">optional</span></label><input id="f_w3w" data-k="w3w" type="text" value="${esc(t.w3w)}" autocapitalize="none" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="e.g. keyboard.assembles.myths"></div>
+    <div class="field wide"><label for="f_remarks">Remarks <span class="unit">optional</span></label><textarea id="f_remarks" data-k="remarks" rows="2" placeholder="e.g. Cased to 5.00 m. Water from bowser.">${esc(t.remarks)}</textarea></div>
+  </div></div>`;
+  let h = (permError ? `<p class="notice err-notice">${esc(permError)}</p>` : "") + permStripHTML(t);
+  const started = rs.some(r=>r.startMs);
+  const runsBlock = `<div class="ctrl" id="perm_ctrl">${permCtrlHTML(t)}</div>
+    ${rs.length && (started || rs.length>1) ? `<h2>Runs</h2><div class="runs">${rs.map((r,i)=>permRunCardHTML(t, r, i===rs.length-1)).join("")}</div>` : ""}`;
+  h += started ? runsBlock + details : details + `<h2>Run</h2>` + runsBlock;
+  h += `<p class="muted small" style="margin-top:18px">Spreadsheet export comes in a later version. Everything recorded here is saved and will go into it.</p>`;
+  h += `<h2>Other</h2><div>${sliderHTML("Slide to delete this test","del-perm")}</div>`;
+  $("#app").innerHTML = h;
+  permSigShown = permSig(t);
+  if(permFocus){ const el = document.getElementById(permFocus); permFocus = "";
+    if(el){ el.focus({preventScroll:true}); el.scrollIntoView({block:"center", behavior:"smooth"}); } }
+}
+// Updates worked-out numbers without redrawing inputs. A change in runs or readings redraws the page,
+// unless something is being typed.
+function paintPerm(){
+  const t = perms.get(cur.permId); if(!t) return;
+  if(permSig(t) !== permSigShown){ const a = document.activeElement; if(!(a && a.matches && a.matches("main input, main textarea"))) return route(true); }
+  const last = permLast(t), stats = $("#perm_stats"); if(stats && last) stats.innerHTML = permStatsHTML(t, last);
+  for(const r of permRuns(t)){
+    const s = $("#psum_"+r.id); if(s) s.innerHTML = permStatsHTML(t, r);
+    if(r.type!=="CH"){ const c = $(`#wc_${r.id}_start`); if(c) c.textContent = fmtM(waterCol(t, r.startDip));
+      for(const x of permRows(r)){ const e = $(`#wc_${r.id}_${x.id}`); if(e) e.textContent = fmtM(waterCol(t, x.d)); } }
+  }
+}
+// Every second on the test page: refresh the live numbers and beep when a falling head reading is due.
+setInterval(()=>{
+  if(cur.kind!=="perm") return; const t = perms.get(cur.permId); if(!t) return;
+  const r = permLast(t); if(runState(r)!=="running") return;
+  const stats = $("#perm_stats"); if(stats) stats.innerHTML = permStatsHTML(t, r);
+  if(r.type==="FH" && !permPending){
+    const rows = permRows(r), due = permNextDue(rows.length ? rows[rows.length-1].t : 0), key = r.id+":"+due;
+    if(runSecs(r) >= due && permBeeped!==key){ permBeeped = key; permBeep(); }
+  }
+}, 1000);
+
+/* Actions */
+function permAction(act, btn, p){
+  if(act==="new-perm") return newPerm(p, btn.dataset.type);
+  if(act==="toggle-finished-perms"){ showFinishedPerms = !showFinishedPerms; return route(true); }
+  const t = perms.get(cur.permId); if(!t) return;
+  const r = permLast(t), st = runState(r), secsNow = () => r && r.startMs ? Math.round((Date.now()-r.startMs)/100)/10 : 0;
+  const done = (msg) => { flush(); if(document.activeElement) document.activeElement.blur(); if(msg) toast(msg); route(true); };
+  if(act==="perm-start"){
+    if(st!=="ready") return;
+    if(r.type==="CH"){
+      const step = num(r.interval);
+      if(!step || step<=0){ toast("Enter the volume per tap first, e.g. 50."); const el=$(`#f_iv_${r.id}`); if(el) el.focus(); return; }
+      if(r.headMode==="lower" && !isNum(r.headDip)){ toast("Enter the level the water is held at."); const el=$(`#f_hd_${r.id}`); if(el) el.focus(); return; }
+      try{ localStorage.setItem(PERM_INT_KEY, String(step)); }catch(e){}
+    } else if(filled(r.startDip) && !isNum(r.startDip)){ toast("The start level isn't a number."); return; }
+    permAudioInit();
+    const now = Date.now();
+    applyEdit(`runs.${r.id}.startMs`, now); applyEdit(`runs.${r.id}.start`, hhmm(new Date(now)));
+    if(r.type!=="CH" && !filled(r.startDip)) applyEdit(`runs.${r.id}.startDip`, "0.00");
+    window.scrollTo(0, 0);
+    return done(`Run ${r.n} started at ${hhmm(new Date(now))}`);
+  }
+  if(act==="perm-dip"){
+    if(st!=="running") return; permAudioInit();
+    permPending = {runId:r.id, t:secsNow()}; route(true);
+    const el = $("#perm_dip"); if(el){ el.focus({preventScroll:true}); el.scrollIntoView({block:"center"}); }
+    return;
+  }
+  if(act==="perm-cancel-dip"){ permPending = null; return route(true); }
+  if(act==="perm-save-dip"){
+    if(!permPending || st!=="running" || permPending.runId!==r.id){ permPending = null; return route(true); }
+    const inp = $("#perm_dip"), w = $("#perm_dip_w"), v = String(inp ? inp.value : "").trim().replace(",", ".");
+    const bad = m => { if(w) w.textContent = m; if(inp) inp.focus(); };
+    if(!v) return bad("Enter the depth to water.");
+    if(!isNum(v)) return bad("That isn't a number.");
+    const wc = waterCol(t, v);
+    if(wc!==null && wc < -0.05 && !confirm(`${v} m is below the base of the borehole. Save it anyway?`)) return;
+    const id = "x"+uid(), at = permPending.t; permPending = null; permBeeped = "";
+    applyEdit(`runs.${r.id}.readings.${id}`, {t:at, d:v});
+    return done(`Saved ${v} m at ${fmtT(at)}`);
+  }
+  if(act==="perm-end"){
+    if(st!=="running") return;
+    if(!permRows(r).length && !confirm("No readings yet. End the run anyway?")) return;
+    permPending = null; applyEdit(`runs.${r.id}.endMs`, Date.now());
+    return done(`Run ${r.n} ended`);
+  }
+  if(act==="perm-tap"){
+    if(st!=="running") return;
+    const step = num(r.interval); if(!step || step<=0){ toast("Set the volume per tap in the run card below first."); return; }
+    if(Date.now() - permLastTap < 2000){ toast("Second tap within 2 seconds ignored."); return; }
+    permLastTap = Date.now(); permAudioInit();
+    const rows = permRows(r), tot = rows.length ? rows[rows.length-1].v : 0, id = "x"+uid(), at = secsNow();
+    applyEdit(`runs.${r.id}.taps.${id}`, {t:at, v:Math.round((tot+step)*100)/100});
+    try{ if(navigator.vibrate) navigator.vibrate(60); }catch(e){}
+    return done(`${tot+step} L at ${fmtT(at)}`);
+  }
+  if(act==="perm-undo"){
+    const rows = permRows(r), last = rows[rows.length-1]; if(!last) return;
+    if(!confirm(`Undo the tap at ${fmtT(last.t)} (${last.v} L)?`)) return;
+    applyEdit(`runs.${r.id}.taps.${last.id}.removed`, true);
+    return done("Last tap removed");
+  }
+  if(act==="perm-stop"){
+    if(st!=="running") return;
+    permStopping = {runId:r.id, t:secsNow()}; route(true);
+    const el = $("#perm_extra"); if(el){ el.focus({preventScroll:true}); el.scrollIntoView({block:"center"}); }
+    return;
+  }
+  if(act==="perm-stop-cancel"){ permStopping = null; return route(true); }
+  if(act==="perm-stop-confirm"){
+    if(!permStopping || st!=="running" || permStopping.runId!==r.id){ permStopping = null; return route(true); }
+    const inp = $("#perm_extra"), w = $("#perm_extra_w"), v = String(inp ? inp.value : "").trim().replace(",", ".");
+    if(v && (!isNum(v) || parseFloat(v)<0)){ if(w) w.textContent = "That isn't a number."; return; }
+    const at = permStopping.t; permStopping = null;
+    if(v && parseFloat(v)>0){ const rows = permRows(r), tot = rows.length ? rows[rows.length-1].v : 0;
+      applyEdit(`runs.${r.id}.taps.${"x"+uid()}`, {t:at, v:Math.round((tot+parseFloat(v))*100)/100, part:true}); }
+    applyEdit(`runs.${r.id}.endMs`, r.startMs + at*1000);
+    return done(`Run ${r.n} ended at ${fmtT(at)}`);
+  }
+  if(act==="perm-head"){
+    if(!r) return; applyEdit(`runs.${r.id}.headMode`, btn.dataset.val==="lower" ? "lower" : "top"); flush();
+    permFocus = btn.dataset.val==="lower" ? `f_hd_${r.id}` : ""; return route(true);
+  }
+  if(act==="perm-add-run"){
+    if(st==="running") return;
+    const type = btn.dataset.type==="CH" ? "CH" : "FH";
+    // A run that was set up but never started is swapped for the new one.
+    if(st==="ready") applyEdit(`runs.${r.id}.removed`, true);
+    const n = (st==="ready" ? r.n : Math.max(0, ...permRuns(t).map(x=>x.n||0)) + 1), id = "r"+uid();
+    applyEdit(`runs.${id}`, newRunObj(n, type)); applyEdit("finished", false);
+    window.scrollTo(0, 0);
+    return done();
+  }
+  if(act==="perm-remove-run"){
+    const rr = (t.runs||{})[btn.dataset.run]; if(!rr) return;
+    const n = permRows({...rr}).length;
+    if(!confirm(`Remove run ${rr.n}${n?` and its ${n} reading${n===1?"":"s"}`:""}?`)) return;
+    applyEdit(`runs.${btn.dataset.run}.removed`, true); permPending = null; permStopping = null;
+    return done();
+  }
+  if(act==="perm-remove-row"){
+    const rr = (t.runs||{})[btn.dataset.run]; if(!rr) return;
+    const map = rr.type==="CH" ? "taps" : "readings", x = (rr[map]||{})[btn.dataset.row]; if(!x) return;
+    if(!confirm(`Remove the reading at ${fmtT(x.t)}?`)) return;
+    applyEdit(`runs.${btn.dataset.run}.${map}.${btn.dataset.row}.removed`, true);
+    return done();
+  }
+  if(act==="perm-finish"){ applyEdit("finished", true); return done("Test finished"); }
+  if(act==="perm-reopen"){ applyEdit("finished", false); return done("Test reopened"); }
+}
+
 /* ---------- Router ---------- */
 function route(keepScroll){
   if(!user) return renderSignIn();
@@ -1922,11 +2379,13 @@ function route(keepScroll){
   if(!route.done && !p.length && dritOn() && lastMod()){ p.push(lastMod()); try{ history.replaceState(null, "", "#/"+lastMod()); }catch(e){} }
   route.done = true;
   const recWait = () => { bar("Field records", "#/rec", "rec"); $("#app").innerHTML=`<p class="muted" style="text-align:center;padding:40px 0">Loading…</p>`; };
+  const permWait = () => { bar(MODS.perm.label, "#/perm", "perm"); $("#app").innerHTML=`<p class="muted" style="text-align:center;padding:40px 0">Loading…</p>`; };
   const dritWait = () => { bar("DRIT tests", "#/", "drit"); $("#app").innerHTML=`<p class="muted" style="text-align:center;padding:40px 0">Loading…</p>`; };
   if(!p.length) dritOn() ? renderLauncher() : renderHome("gas");
   else if(p[0]==="gas") renderHome("gas");
   else if(p[0]==="drit" && dritOn()) renderHome("drit");
   else if(p[0]==="rec") renderHome("rec");
+  else if(p[0]==="perm") renderHome("perm");
   else if(p[0]==="veh") renderVehicles(p.slice(1));
   else if(p[0]==="newproject") renderNewProject(MODS[p[1]] && dritOn() ? p[1] : "gas");
   else if(p[0]==="import") renderImport();
@@ -1943,11 +2402,15 @@ function route(keepScroll){
   else if(ready && p[0]==="rp" && projects.has(p[1])){ const pr=projects.get(p[1]); p[2]==="edit" ? renderProjectEdit(pr, "rec") : loaded.records ? renderRecProject(pr) : recWait(); }
   else if(ready && p[0]==="r" && records.has(p[1])) renderRecord(records.get(p[1]));
   else if(ready && p[0]==="r" && !loaded.records) recWait();
+  else if(ready && p[0]==="hp" && projects.has(p[1])){ const pr=projects.get(p[1]); p[2]==="edit" ? renderProjectEdit(pr, "perm") : loaded.perms ? renderPermProject(pr) : permWait(); }
+  else if(ready && p[0]==="h" && perms.has(p[1])) renderPerm(perms.get(p[1]));
+  else if(ready && p[0]==="h" && !loaded.perms) permWait();
   else if(ready && p[0]==="d" && dritOn() && drits.has(p[1])) renderDrit(drits.get(p[1]));
   else if(ready && p[0]==="d" && dritOn() && !loaded.drits) dritWait();
-  else if(!ready && ["p","dp","v","d","rp","r"].includes(p[0])){ bar("Loading", "#/"); $("#app").innerHTML=`<p class="muted" style="text-align:center;padding:40px 0">Loading…</p>`; }
+  else if(!ready && ["p","dp","v","d","rp","r","hp","h"].includes(p[0])){ bar("Loading", "#/"); $("#app").innerHTML=`<p class="muted" style="text-align:center;padding:40px 0">Loading…</p>`; }
   else dritOn() ? renderLauncher() : renderHome("gas");
   if(keepScroll) window.scrollTo(0,y);
+  permWakeSync();
 }
 window.addEventListener("hashchange", ()=>route());
 
