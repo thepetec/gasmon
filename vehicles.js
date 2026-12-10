@@ -1106,7 +1106,7 @@ body.vwide main{max-width:none;padding-left:10px;padding-right:10px}
 .vtool .mon{font-size:19px;font-weight:800;min-width:140px;text-align:center}
 .vtool .vhelp{flex:1 1 260px}
 .vtool .btn.small-btn{min-height:40px;padding:6px 12px}
-.vwrap{overflow:auto;max-height:calc(100vh - 230px);border:1px solid var(--line);border-radius:10px;background:var(--surface)}
+.vwrap{position:relative;z-index:0;isolation:isolate;overflow:auto;max-height:calc(100vh - 230px);border:1px solid var(--line);border-radius:10px;background:var(--surface)}
 table.vboard{border-collapse:separate;border-spacing:0;font-size:13px;user-select:none;-webkit-user-select:none}
 .vboard th,.vboard td{border-right:1px solid var(--line);border-bottom:1px solid var(--line);padding:0}
 .vboard thead th{position:sticky;top:0;background:var(--surface);z-index:3}
@@ -1153,8 +1153,11 @@ table.vboard{border-collapse:separate;border-spacing:0;font-size:13px;user-selec
 /* ---------- Taking out and returning (4.1) ---------- */
 // vehState/{itemId}: the vehicle's latest mileage, who has it out, and open problems from the checks.
 // journeys/{id}: one per trip, from taking out to returning. Anyone can return a vehicle for someone else.
-const CHECKS = [["gps","GPS"], ["tyres","Tyres"], ["oil","Oil"], ["lights","Lights"], ["water","Water"], ["brake","Brake fluid"]];
-const CHECK_NAMES = Object.fromEntries(CHECKS);
+// The vehicle checks asked at take-out (4.5.1: Glass, Screenwash, Tyres, Lights).
+const CHECKS = [["glass","Glass"], ["screenwash","Screenwash"], ["tyres","Tyres"], ["lights","Lights"]];
+// Checks used before 4.5.1, kept only so older trips and problems still show proper names.
+const OLD_CHECKS = [["gps","GPS"], ["oil","Oil"], ["water","Water"], ["brake","Brake fluid"]];
+const CHECK_NAMES = Object.fromEntries([...OLD_CHECKS, ...CHECKS]);
 const vstate = new Map();      // itemId -> state
 const openTrips = new Map();   // journey id -> journey still out
 let tripDraft = null;          // take-out or return form while it's open

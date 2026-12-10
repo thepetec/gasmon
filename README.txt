@@ -138,3 +138,12 @@ VERSION 4.5 CHANGES
   The templates were made from the South Saxmundham workbooks with the data cleared. To change the layout,
   edit the "Model" tab in a template (keep the cell positions the same) and upload it over the old one.
 - Files changed: index.html, sw.js, README.txt. No Firestore rule changes are needed for this version.
+
+VERSION 4.5.1 CHANGES
+- Vehicles month board on phones: the "Dec 2026" box in the top-left corner could slide over the top bar
+  (and the Back button) when scrolling. The board now always stays underneath the top bar.
+- Vehicle checks at take-out are now Glass, Screenwash, Tyres and Lights (GPS, Oil, Water and Brake fluid removed).
+  The Journey records export has a column for each of the four. Older trips keep their old check names in
+  "Check problem details".
+- No Firestore rules change. Upload index.html, sw.js and vehicles.js together.
+
