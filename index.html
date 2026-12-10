@@ -220,11 +220,12 @@ input.cell:focus{outline:none;border-color:var(--hv)}
 <script src="jszip.min.js"></script>
 <script src="ggt012.js"></script>
 <script src="drit.js"></script>
+<script src="permxl.js"></script>
 <script src="vehicles.js"></script>
 <script src="weather.js"></script>
 <script>
 "use strict";
-const APP_VERSION = "4.4"; // keep in step with CACHE in sw.js
+const APP_VERSION = "4.5"; // keep in step with CACHE in sw.js
 
 /* ---------- Settings ---------- */
 const FIREBASE_CONFIG = {
@@ -1777,6 +1778,7 @@ document.addEventListener("click", e=>{
   else if(act==="remove-rec-field") removeRecField(p, btn.dataset.fid);
   else if(act==="rec-type"){ recNewType = btn.dataset.val; document.querySelectorAll('[data-act="rec-type"]').forEach(b=>b.setAttribute("aria-pressed", String(b.dataset.val===recNewType))); }
   else if(act==="export-rec") exportRecords(p, btn.dataset.mode);
+  else if(act==="export-perm") exportPerm(p, btn.dataset.mode);
   else if(act==="export-drit") exportDrit(drits.get(cur.dritId), btn.dataset.mode);
   else if(act==="reset-imported"){ try{ localStorage.removeItem(IMPORTED_KEY); }catch(e){} location.hash="#/import"; }
 });
@@ -2053,8 +2055,11 @@ function renderPermProject(p){
       if(showFinishedPerms) h += `<div class="list" style="margin-top:8px">${fin.map(item).join("")}</div>`;
     }
   }
+  h += `<h2>Spreadsheets</h2><div class="panel"><p class="small"><strong>Falling head and constant head workbooks</strong></p>
+    <p class="muted small">One workbook per test type, with a tab for each run, in the company layout with graphs. The constant head workbook has a summary that includes the falling head k range for the same borehole and depth. The app picks the calculation windows; change them on a tab and everything recalculates. Only ended runs go in. "Checked by" is left to complete by hand.</p>${emailBlock("export-perm")}</div>`;
   h += switchHTML(p, "perm");
   $("#app").innerHTML = h;
+  bindEmailTo();
 }
 function newRunObj(n, type){
   return type==="CH" ? {n, type:"CH", interval:permInterval(), headMode:"top", headDip:"", preVol:"", taps:{}}
@@ -2098,9 +2103,11 @@ function permStatsHTML(t, r){
         <p class="muted small" style="margin:0 0 12px">Head held at ${esc(headText(r))}.</p>`;
     }
     const secs = runSecs(r);
+    const kc = permCHk(t, r);
     return `<p class="small" style="margin:0 0 4px"><b>${tot} L</b> in ${fmtT(secs)} · ${rows.length} tap${rows.length===1?"":"s"}${filled(r.preVol)?` · ${esc(r.preVol)} L run in before timing`:""}</p>
       <p class="small" style="margin:0">${s ? `${s.steady?`<span class="pill ok-p">Steady</span>`:`<span class="pill warn-p">Not steady</span>`} ${s.q.toFixed(1)} L/min (${(s.q/60).toFixed(3)} L/s) over the last 4 intervals, ${s.change>0?"+":""}${s.change.toFixed(0)}%`
-        : `<span class="muted">Fewer than 4 full intervals, so no steady flow worked out.</span>`}</p>`;
+        : `<span class="muted">Fewer than 4 full intervals, so no steady flow worked out.</span>`}</p>
+      ${kc!==null ? `<p class="small" style="margin:4px 0 0">k ≈ <b>${fmtSci(kc)} m/s</b> <span class="muted">(Q / 5.5r·H, checked on the spreadsheet)</span></p>` : ""}`;
   }
   const rows = permRows(r), last = rows[rows.length-1];
   if(st==="running"){
@@ -2109,10 +2116,11 @@ function permStatsHTML(t, r){
       : `<p class="small" style="margin:0 0 4px">Next reading at <b>${fmtT(due)}</b> · in <b>${fmtT(due-el)}</b></p>`;
     const lastLine = last ? `Last: <b>${esc(last.d)} m</b> at ${fmtT(last.t)}` : `Start level <b>${esc(r.startDip||"0.00")} m</b>`;
     return `${dueLine}<p class="small" style="margin:0 0 12px">${lastLine}${wc!==null?` · water column <b>${fmtM(wc)} m</b>`:filled(t.baseDepth)?"":` · <span class="muted">enter the borehole depth to see the water column</span>`}</p>
-      ${wc!==null && wc<=0.02 ? `<p class="notice" style="margin:0 0 12px">The water is at the base. End the run.</p>` : ""}`;
+      ${wc!==null && wc<=0.02 ? `<p class="notice" style="margin:0 0 12px">The water is at the base. End the run.</p>` : ""}
+      ${rows.length >= PERM_SHEET_READINGS ? `<p class="small warn" style="margin:0 0 12px">The spreadsheet holds ${PERM_SHEET_READINGS} readings after the start; later ones won't go on it.</p>` : ""}`;
   }
-  const wc0 = waterCol(t, r.startDip), wc1 = last ? waterCol(t, last.d) : null;
-  return `<p class="small" style="margin:0">${rows.length} reading${rows.length===1?"":"s"} over ${fmtT(last ? last.t : 0)}${last?` · ${esc(r.startDip||"0.00")} → ${esc(last.d)} m btoc`:""}${wc0!==null&&wc1!==null?` · water column ${fmtM(wc0)} → ${fmtM(wc1)} m`:""}</p>`;
+  const wc0 = waterCol(t, r.startDip), wc1 = last ? waterCol(t, last.d) : null, kf = permFHk(t, r);
+  return `${kf!==null ? `<p class="small" style="margin:0 0 4px">Hvorslev k ≈ <b>${fmtSci(kf)} m/s</b> <span class="muted">(checked on the spreadsheet)</span></p>` : ""}<p class="small" style="margin:0">${rows.length} reading${rows.length===1?"":"s"} over ${fmtT(last ? last.t : 0)}${last?` · ${esc(r.startDip||"0.00")} → ${esc(last.d)} m btoc`:""}${wc0!==null&&wc1!==null?` · water column ${fmtM(wc0)} → ${fmtM(wc1)} m`:""}</p>`;
 }
 function fhReadyHTML(t, r, tag){
   return `<p class="lbl">${tag} · ready</p>
@@ -2224,7 +2232,7 @@ function renderPerm(t){
   const runsBlock = `<div class="ctrl" id="perm_ctrl">${permCtrlHTML(t)}</div>
     ${rs.length && (started || rs.length>1) ? `<h2>Runs</h2><div class="runs">${rs.map((r,i)=>permRunCardHTML(t, r, i===rs.length-1)).join("")}</div>` : ""}`;
   h += started ? runsBlock + details : details + `<h2>Run</h2>` + runsBlock;
-  h += `<p class="muted small" style="margin-top:18px">Spreadsheet export comes in a later version. Everything recorded here is saved and will go into it.</p>`;
+  h += `<p class="muted small" style="margin-top:18px">Spreadsheets for the whole project are on the <a href="#/hp/${esc(t.projectNum)}">project page</a>.</p>`;
   h += `<h2>Other</h2><div>${sliderHTML("Slide to delete this test","del-perm")}</div>`;
   $("#app").innerHTML = h;
   permSigShown = permSig(t);
@@ -2364,6 +2372,74 @@ function permAction(act, btn, p){
   }
   if(act==="perm-finish"){ applyEdit("finished", true); return done("Test finished"); }
   if(act==="perm-reopen"){ applyEdit("finished", false); return done("Test reopened"); }
+}
+
+/* Spreadsheets */
+const PERM_SHEET_READINGS = 28;
+let permTplBufs = {};
+async function permTemplate(name){
+  if(!permTplBufs[name]){ const res = await fetch(name); if(!res.ok) throw new Error("template missing"); permTplBufs[name] = await res.arrayBuffer(); }
+  return permTplBufs[name];
+}
+const round3 = v => Math.round(v*1000)/1000;
+function permHoleLabel(t){ const d = num(t.baseDepth); return `${t.hole||"?"}${d!==null?` (${d.toFixed(2)} m)`:""}`; }
+function permTabBase(t){ const d = num(t.baseDepth); return `${t.hole||"Test"}${d!==null?` ${+d.toFixed(2)}m`:""}`; }
+function permDia(t){ return (num(t.casingDia) || 80)/1000; }
+// Falling head readings as depths below ground (dip from top of casing minus stick-up), start level first.
+function fhRowsOf(t, r){ const su = num(t.stickUp) || 0, rows = [{t:0, e:round3((num(r.startDip) ?? 0) - su)}];
+  permRows(r).forEach(x=>{ const d = num(x.d); if(d!==null) rows.push({t:x.t, e:round3(d - su)}); }); return rows; }
+function chRowsOf(r){ const rows = [{t:0, v:0}];
+  permRows(r).forEach(x=>rows.push({t:x.t, v:x.v, part:!!x.part, note:x.part ? "Part volume at the end of the run" : ""})); return rows; }
+function permFHk(t, r){ if(!window.permFHCalc || runState(r)!=="ended") return null; const base = num(t.baseDepth); if(base===null) return null;
+  const k = permFHCalc(fhRowsOf(t, r).slice(0, PERM_SHEET_READINGS+1), base, permDia(t)).k; return k && isFinite(k) ? k : null; }
+function permCHk(t, r){ if(!window.permCHCalc || runState(r)!=="ended") return null; const base = num(t.baseDepth); if(base===null) return null;
+  const H = base + (num(t.stickUp)||0) - (r.headMode==="lower" ? (num(r.headDip)||0) : 0), rows = chRowsOf(r);
+  if(rows.length < 3) return null; const k = permCHCalc(rows, permDia(t), H).k; return k && isFinite(k) ? k : null; }
+function fhRangeFor(t, all){
+  const same = all.filter(x=>String(x.hole||"").trim().toUpperCase()===String(t.hole||"").trim().toUpperCase() && num(x.baseDepth)!==null && num(x.baseDepth)===num(t.baseDepth));
+  const ks = same.flatMap(x=>permRuns(x).filter(r=>r.type==="FH").map(r=>permFHk(x, r))).filter(k=>k!==null);
+  if(!ks.length) return ""; const e = v => v.toExponential(1).replace(/e([+-])(\d)$/, "e$10$2");
+  const lo = Math.min(...ks), hi = Math.max(...ks); return lo===hi ? e(lo) : `${e(lo)} to ${e(hi)}`;
+}
+async function exportPerm(p, mode){
+  if(!p) return;
+  if(!window.fillPermFH || !window.JSZip){ toast("The spreadsheet code isn't loaded. Open the app once with signal."); return; }
+  flush();
+  const tests = projPerms(p.id).slice().sort((a,b)=>String(a.hole||"").localeCompare(String(b.hole||""), undefined, {numeric:true}) || (num(a.baseDepth)||0)-(num(b.baseDepth)||0));
+  const fhTabs = [], chTabs = [], usedFH = new Set(), usedCH = new Set(["summary"]); let skipped = 0;
+  for(const t of tests){
+    const rs = permRuns(t), base = num(t.baseDepth), dateSerial = excelDay(t.date) || null;
+    const fh = rs.filter(r=>r.type==="FH" && runState(r)==="ended" && permRows(r).length), ch = rs.filter(r=>r.type==="CH" && runState(r)==="ended" && permRows(r).length);
+    skipped += rs.filter(r=>r.startMs && !fh.includes(r) && !ch.includes(r)).length;
+    if((fh.length || ch.length) && base===null){ toast(`${permTitle(t)} has no borehole depth. Add it on the test page first.`, 5000); return; }
+    const su = num(t.stickUp) || 0, gw = String(t.groundwater||"").trim();
+    fh.forEach((r, i) => fhTabs.push({name:permSheetName(`${permTabBase(t)} Run ${i+1}`, usedFH), fullNo:p.fullNo, site:p.site||"", hole:permHoleLabel(t),
+      runLabel:`${i+1} of ${fh.length}`, dateSerial, groundwater:gw || "–", by:t.by||"", dia:permDia(t), base,
+      remarks:[String(t.remarks||"").trim(), su ? `Casing stick-up ${su.toFixed(2)} m; depths converted to m bgl.` : ""].filter(Boolean).join(" "), rows:fhRowsOf(t, r)}));
+    ch.forEach((r, i) => { const lab = `${permTabBase(t)}${ch.length>1?` Run ${i+1}`:""}`, hd = r.headMode==="lower" ? (num(r.headDip)||0) : 0;
+      chTabs.push({name:permSheetName(`${lab} CH`, usedCH), label:lab, fullNo:p.fullNo, site:p.site||"", hole:permHoleLabel(t),
+      runLabel:`${i+1} of ${ch.length}`, dateSerial, dia:permDia(t), stickUp:su, base, headDip:hd, rows:chRowsOf(r), fhRange:fhRangeFor(t, tests),
+      remarks:[isNum(r.preVol) && +r.preVol>0 ? `${r.preVol} L run in before timing started.` : "", hd ? `Water held ${hd.toFixed(2)} m below top of casing.` : "",
+        gw ? `Groundwater: ${gw}.` : "", String(t.remarks||"").trim()].filter(Boolean)}); });
+  }
+  if(!fhTabs.length && !chTabs.length){ toast(skipped ? "No runs have ended yet. End a run to export it." : "There are no runs to export yet."); return; }
+  const stem = [String(p.site||"").trim(), p.id].filter(Boolean).join(" ").replace(/[^\w\-]+/g, "_").replace(/_+/g, "_").replace(/^_|_$/g, "");
+  const files = [], notes = [];
+  try{
+    if(fhTabs.length){ const out = await fillPermFH(await permTemplate("PERM_FH_template.xlsx"), fhTabs);
+      files.push(new File([out.buf], `${stem}_Falling_Head_Tests.xlsx`, {type:XLSX_TYPE})); notes.push(...out.warnings); }
+    if(chTabs.length){ const anyFH = chTabs.some(x=>x.fhRange);
+      const out = await fillPermCH(await permTemplate("PERM_CH_template.xlsx"), {fullNo:p.fullNo, site:p.site||"", notes:[
+        "Constant head k = Q / (5.5r · H), r = internal radius of the casing. Values link to each test tab.",
+        anyFH ? "Falling head range: Hvorslev k from the falling head runs on the same borehole and depth (values copied, not linked)." : "",
+        "Steady window: the app picks the last 4 full intervals. Change it on a test tab and everything recalculates."].filter(Boolean)}, chTabs);
+      files.push(new File([out.buf], `${stem}_Constant_Head_Tests.xlsx`, {type:XLSX_TYPE})); notes.push(...out.warnings); }
+  }catch(e){ console.error(e); toast("Couldn't build the spreadsheet: " + (e.message||e), 6000); return; }
+  if(skipped) notes.push(`${skipped} run${skipped===1?"":"s"} not ended, so left out.`);
+  if(notes.length) toast(notes.join(" "), 7000);
+  await exportFiles(files, mode, `Falling/constant head tests – ${p.fullNo} ${p.site||""}`.trim(),
+    [`Attached: ${files.map(f=>f.name).join(" and ")}`, "", `Project: ${p.fullNo}`, `Site: ${p.site||"–"}`,
+     `Falling head runs: ${fhTabs.length}`, `Constant head runs: ${chTabs.length}`, ...notes]);
 }
 
 /* ---------- Router ---------- */

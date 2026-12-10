@@ -2,7 +2,7 @@ GAS MONITORING FIELD SHEET - VERSION 2 SETUP
 
 FILES TO UPLOAD TO GITHUB (all together, same folder):
   index.html, sw.js, firebase.js, xlsx.full.min.js, jszip.min.js, ggt012.js, weather.js, GGT012.xltx,
-  manifest.webmanifest,
+  drit.js, DRIT_template.xlsx, permxl.js, PERM_FH_template.xlsx, PERM_CH_template.xlsx, manifest.webmanifest,
   icon-192.png, icon-512.png, apple-touch-icon.png
 Do NOT upload firestore.rules or this README (harmless if you do, but not needed).
 
@@ -38,3 +38,103 @@ project, e.g. the planned DRITs tool. Each tool keeps its own records (visits, d
 own "completed" flag (gasCompleted for this tool). Any tool hosted under thepetec.github.io
 shares the same sign-in automatically. Use a different cache name prefix and storage key prefix
 in each tool (this one uses "gasfield-" and "gasfield.").
+
+VERSION 3.0 CHANGES
+- Tool launcher (Gas monitoring / Infiltration tests) for DRIT users; gas-only users go straight to gas as before.
+  The app reopens in the tool used last; "< Tools" goes back to the launcher.
+- Each tool has its own project list. New projects record which tool they were started in (modules field);
+  older projects count as gas projects. Searching also shows matching projects from other tools.
+- Project fields: holePlanUrl, myMapsUrl (shared by all tools), gasVisitsPlanned (gas), dritCompleted (DRIT).
+- DRIT: "Run" is now "Fill" on screen and on the sheet; spreadsheet times start at 0:00 at the start of fill 1.
+No Firestore rule changes are needed for this version.
+
+VERSION 3.1 CHANGES
+- DRIT tests open to all users (marked WIP on the launcher, DRIT home and test pages). DRIT_USERS is no longer used.
+- Wording: "Infiltration tests" renamed "DRIT tests" (to avoid confusion with BRE 365 soakaway testing).
+
+VERSION 3.2 CHANGES
+- DRIT tests: one level box at the top beside the timer. Its label changes with the next step (level after filling,
+  level before refill, level after refilling). Tapping the button records the time and puts the level into the fill
+  card below, then returns to the top. Fill cards can still be edited as before. Stored data is unchanged.
+
+VERSION 3.3 CHANGES
+- Gas: limit-of-detection buttons. Flow <0.1 l/hr; H2S and CO <1 ppm; VOCs <0.1 ppm with the green PID,
+  <1 ppm with the yellow (both offered if no instrument or Other is chosen). The "0" buttons are replaced.
+
+VERSION 3.4 CHANGES
+- Instrument colours corrected: GFM436 / MiniRAE (Green), GFM436 / MultiRAE (Yellow). Visits saved earlier keep
+  the same instrument and simply show the corrected colour.
+
+VERSION 3.5 CHANGES
+- Gas: tapping <0.1 or nm on a Flow, Methane or CO2 Peak also fills the Steady box with the same value.
+- Readings tidied when you leave a box: ".1" becomes "0.1" (and "<.1" becomes "<0.1").
+- A zero becomes the limit of detection for that reading (flow, CH4, CO2 <0.1; H2S, CO <1; VOCs <0.1 green PID /
+  <1 yellow PID), or "0.0" for readings without one (pressure, O2, and VOCs with no instrument or Other chosen).
+  The same tidy-up is applied when exporting, so visits saved before this version come out the same way.
+
+VERSION 3.6 CHANGES
+- Save log. Every save (gas visits, DRIT tests, projects) is also written to a new "saveLog" collection with who,
+  when (database time and phone time), phone type, app version and exactly what changed. Entries can never be
+  changed or deleted. The app doesn't read the log, so it doesn't slow anything down.
+- FIRESTORE RULES CHANGED: publish the new firestore.rules BEFORE uploading this version. Until the rules are
+  published, log entries are refused (quietly; the readings themselves still save as normal).
+- To look something up: Firebase console > Firestore Database > saveLog > filter on docId = the test's or visit's id.
+
+VERSION 3.7 CHANGES
+- DRIT project page: "New DRIT test" button moved to the top; tests listed newest first.
+- Finished tests are hidden under a "Show finished tests (N)" button, in the same way as completed projects on the
+  home screen. Tests still in progress are always shown. No Firestore rule changes are needed for this version.
+- DRIT test page: while a fill is running, the target level (level after filling + 10 cm) is shown beside the
+  estimated time, e.g. "Target level 34.5 cm (24.5 + 10). At fill 1's rate, about 10 cm will have gone by 17:04."
+  On fill 1, with no earlier rate to estimate from, the target level is shown on its own.
+- DRIT test page: the estimate now reads "At fill N's rate, [target] cm will be reached by HH:MM", where the target
+  is the level after filling plus 10 cm. Before a rate is known (fill 1), the target level is shown on its own.
+
+VERSION 3.8 CHANGES
+- New tool: Field records (third tile on the launcher). A simple list for any project: each record has a location,
+  a grid reference (Get button, as in DRIT tests), date/time and initials, plus the project's own fields.
+- Fields are set per project on its Field records page: quick-add pH, conductivity, temperature or notes, or add
+  your own with a unit, as a number or text field. Fields can be added at any time; removing one hides it but keeps
+  any values already recorded (adding a field with the same name brings them back).
+- "Next record" on a record page starts the next one, numbering the location on (S1 -> S2).
+- Export: one Excel sheet, one row per record, with a filter on the header row.
+- FIRESTORE RULES CHANGED: publish the new firestore.rules BEFORE uploading this version (adds the records collection).
+  Until then the Field records tool shows a sync problem; gas and DRIT tests are unaffected.
+- Links at the bottom of each project page now go to both of the other tools.
+
+
+VERSION 4.4 CHANGES
+- New tool: Falling/Constant Head tests (SI tools on the launcher, marked WIP). One test per borehole and depth,
+  started as falling head or constant head; a run of the other type can be added if needed.
+- Test details: borehole, depth of borehole (m bgl), casing internal diameter (default 80 mm), stick-up, groundwater,
+  date, initials, grid reference (Get button, as in DRIT tests), what3words and remarks.
+- Falling head run: Start when the casing is full (start level defaults to 0.00 m below top of casing). "Dip now"
+  holds the time while the depth is typed. Suggested reading times (30 s, 1, 1.5, 2, 3, 4, 5, 6, 8, 10, 15, 20, 25,
+  30, 40, 50, 60 min, then every 15 min) with a beep and vibration when one is due. Water column shown live.
+- Constant head run: volume per tap (default 50 L, remembers the last used), level held at top of casing or lower,
+  optional volume run in before timing. Start once the head is steady, then one tap per IBC mark. Undo last tap.
+  A second tap within 2 seconds is ignored. Live L/min and a steady check (last 4 intervals within +/-10%).
+  "Stop run" records the time, then asks for any water added since the last tap.
+- Depths in the readings can be corrected and any reading removed. The screen stays on while a run is open.
+- No spreadsheet export yet.
+- FIRESTORE RULES CHANGED: publish the new firestore.rules BEFORE uploading this version (adds the permTests
+  collection). Until then the new tool shows a sync problem; the other tools are unaffected.
+- Files changed: index.html, sw.js, firestore.rules, README.txt.
+
+VERSION 4.5 CHANGES
+- Falling/Constant Head tests: spreadsheet export from the project page (Email or Download spreadsheet).
+  Two workbooks per project, in the South Saxmundham 10934 layout with formulas and graphs:
+  * <Site>_<number>_Falling_Head_Tests.xlsx: one tab per ended falling head run ("BH101 5m Run 1").
+    Depths converted to m bgl using the stick-up. t75 and t25 are worked out from the readings. The Hvorslev
+    window (U15/U16) is picked by the app: first reading past h25 to first past h75. The sheet holds the start
+    level plus 28 readings; the app warns on site when a run reaches that.
+  * <Site>_<number>_Constant_Head_Tests.xlsx: a Summary tab plus one tab per ended constant head run
+    ("BH101 5m CH"). Steady window (N19/N20) picked by the app: the last 4 full intervals. H allows for the
+    water being held below the top of casing. The summary links to each tab and copies in the falling head k
+    range for the same borehole and depth. Graphs move down when a test has a long table.
+  * Change any window cell in Excel and everything recalculates. "Checked by" is left blank.
+- Ended runs show the k value in the app (Hvorslev for falling head; Q / 5.5r·H for constant head).
+- New files: permxl.js (fills the templates), PERM_FH_template.xlsx, PERM_CH_template.xlsx.
+  The templates were made from the South Saxmundham workbooks with the data cleared. To change the layout,
+  edit the "Model" tab in a template (keep the cell positions the same) and upload it over the old one.
+- Files changed: index.html, sw.js, README.txt. No Firestore rule changes are needed for this version.
