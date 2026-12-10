@@ -1705,7 +1705,7 @@ function mileageHTML(){
   return `<h2>Mileage and journeys <span class="muted small" style="font-weight:600">(admins)</span></h2><div class="panel"><p style="margin:0 0 4px"><b>Latest mileage</b></p><p class="muted small" style="margin:0 0 8px">The latest mileage of every vehicle (pool and Workboard), as recorded in the app, for the monthly mileage return.</p>
     <div class="row"><button class="btn small-btn" data-vact="export-miles" data-mode="download">Download mileage</button><button class="btn small-btn" data-vact="export-miles" data-mode="email">Email mileage</button></div>
   </div>
-    <div class="panel" style="margin-top:10px"><p style="margin:0 0 4px"><b>Journey records</b></p><p class="muted small" style="margin:0 0 8px">Every trip that started between two dates, with drivers, references, mileages, gaps and the six vehicle checks.</p>
+    <div class="panel" style="margin-top:10px"><p style="margin:0 0 4px"><b>Journey records</b></p><p class="muted small" style="margin:0 0 8px">Every trip that started between two dates, with drivers, references, mileages, gaps and the four vehicle checks.</p>
     <div class="rgdates"><div class="field"><label for="vj_from">From</label><input type="date" id="vj_from" value="${esc(tripRange ? tripRange.from : todayStr().slice(0,8)+"01")}"></div>
       <div class="field"><label for="vj_to">To</label><input type="date" id="vj_to" value="${esc(tripRange ? tripRange.to : todayStr())}"></div></div>
     <div class="row" style="margin-top:8px"><button class="btn small-btn" data-vact="export-trips" data-mode="download">Download journeys</button><button class="btn small-btn" data-vact="export-trips" data-mode="email">Email journeys</button></div><p class="warn" id="vj_err"></p></div>
