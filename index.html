@@ -225,7 +225,7 @@ input.cell:focus{outline:none;border-color:var(--hv)}
 <script src="weather.js"></script>
 <script>
 "use strict";
-const APP_VERSION = "4.5.2"; // keep in step with CACHE in sw.js
+const APP_VERSION = "4.6"; // keep in step with CACHE in sw.js
 
 /* ---------- Settings ---------- */
 const FIREBASE_CONFIG = {
@@ -779,10 +779,10 @@ function renderLauncher(){
   const groupHTML = g => TOOLS.filter(t=>t.group===g).map(t=>tiles[t.id]).join("");
   const siNote = `<p class="muted small" style="margin-top:12px">Projects are shared between the SI tools. Each tool keeps its own records and its own completed list.</p>`;
   if(!team){
-    // No team picked yet: everything, open.
-    for(const g of ["SI","All"]) h += `<h2>${GROUP_TITLES[g]}</h2><div class="tiles">${groupHTML(g)}</div>` + (g==="SI" ? siNote : "");
+    // No team picked yet: everything, open. Vehicles (for all staff) comes first for everyone (4.6).
+    for(const g of ["All","SI"]) h += `<h2>${GROUP_TITLES[g]}</h2><div class="tiles">${groupHTML(g)}</div>` + (g==="SI" ? siNote : "");
   } else {
-    for(const g of [team, "All"]){ const t = groupHTML(g); if(t) h += `<h2>${GROUP_TITLES[g]}</h2><div class="tiles">${t}</div>` + (g==="SI" ? siNote : ""); }
+    for(const g of ["All", team]){ const t = groupHTML(g); if(t) h += `<h2>${GROUP_TITLES[g]}</h2><div class="tiles">${t}</div>` + (g==="SI" ? siNote : ""); }
     const others = TEAMS.filter(g=>g!==team && groupHTML(g));
     if(others.length) h += `<details class="others"><summary>Other teams' tools</summary>${others.map(g=>`<h3>${GROUP_TITLES[g]}</h3><div class="tiles">${groupHTML(g)}</div>`).join("")}</details>`;
   }

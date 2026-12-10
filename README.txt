@@ -147,3 +147,27 @@ VERSION 4.5.1 CHANGES
   "Check problem details".
 - No Firestore rules change. Upload index.html, sw.js and vehicles.js together.
 
+VERSION 4.5.2 CHANGES
+- Vehicles month board on a phone or tablet: tapping a cell opens the same panel as the day view's "Several days":
+  initials, AM / PM / EVE buttons and a "Several days" switch (From, To, skip weekends and bank holidays).
+  A free cell starts with AM and PM selected (plus EVE if EVE was tapped); a booked cell starts with just that slot,
+  so it can be changed or cleared. Other people's bookings in the other chosen slots are left alone and listed.
+- Laptops (mouse) are unchanged: click, type, drag to select several, Delete, Ctrl+Z.
+- No Firestore rules change. Upload index.html, sw.js and vehicles.js together.
+
+
+VERSION 4.6 CHANGES
+- Main page: Vehicles ("Tools for all staff") is now at the top for everyone, above the team's own tools.
+- Off-road periods: on a vehicle's page, admins add an off-road period (from, to, optional reason). The vehicle
+  can't be booked on those days (hatched on the month board, listed under "Not bookable here" in the day view).
+  Anyone already booked in that period is listed straight away so the admin can tell them; their bookings stay on
+  the board with a red outline, and their home screen says to book another vehicle. A stranded booking can be
+  cleared (Delete on a laptop, tap on a phone). The "off road for now" switch in Edit vehicle still works as before.
+- Temporary replacements: on a vehicle's page, admins add a replacement (name, registration, from, to) when the
+  vehicle is in for repair and another one stands in. Bookings stay where they are and show as e.g.
+  "Ford Fiesta AB12 CDE (for Kia Ceed)" on the board, day view and "Your bookings". The replacement is added as a
+  vehicle of type "Replacement": it is taken out and returned in the app as usual, keeps its own mileage, and is in
+  both exports (journeys say which vehicle it stood in for). It has no column of its own on the board.
+- Service due by miles: "Service in 300 miles" (from 500 miles before) and "Service overdue" now use the
+  "Service due at" mileage as well as the date. The vehicle page shows the miles to go.
+- No Firestore rules change. Upload index.html, sw.js and vehicles.js together.

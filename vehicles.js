@@ -17,7 +17,9 @@
    - damage/{id}, damagePhotos/{id}, vehConfig/settings  damage reports with photos, and who their emails go to.
    - vehConfig/admins   the list of admins (besides the built-in owners), changed in the app by any admin.
    3.9: vehicles, staff and admins. 4.0: the booking board. 4.1: taking out and returning, exports. 4.2: damage
-   reports. 4.3: admin list kept in the app. */
+   reports. 4.3: admin list kept in the app. 4.6: off-road periods, temporary replacements, service due by miles.
+   bookItems also hold (4.6): offRoadPeriods [{id, from, to, note}] (not bookable on those days) and replacements
+   [{id, itemId, from, to}] (another vehicle, type "Replacement", takes over this one's bookings on those days). */
 (function(){
 "use strict";
 
@@ -28,8 +30,9 @@ const OWNERS = ["peter@geosphere-environmental.co.uk", "petercoynework@gmail.com
 const FIRST_ADMINS = ["tom.powling@geosphere-environmental.co.uk"];
 let adminList = [], adminsKnown = false;
 const TEAMS = ["SI", "Eco", "Admin"];
-const TYPES = ["Pool", "Workboard"];
+const TYPES = ["Pool", "Workboard", "Replacement"];   // Replacement: a temporary vehicle standing in for another (4.6)
 const DUE_SOON_DAYS = 30;
+const SERVICE_SOON_MILES = 500;  // "Service due" shows this many miles before the service mileage
 
 // The fleet as on the Vehicle Board (December 2026), plus the Workboard vehicles. Offered to admins once,
 // when no vehicles have been set up. Mileage, MOT and service are left blank: mileage is set by the first
@@ -92,6 +95,40 @@ function regId(reg){ return "veh_" + normReg(reg).replace(/[^A-Z0-9]/g,""); }
 function sortName(a,b){ return String(a.name||"").localeCompare(String(b.name||"")) || String(a.reg||"").localeCompare(String(b.reg||"")); }
 function typing(){ const a=document.activeElement; return !!(a && a.matches && a.matches("main input, main textarea")); }
 function onScreen(){ return H && H.curKind()==="veh"; }
+function shortDay(s){ return dayLabel(s, {day:"numeric", month:"short"}); }
+function spanText(from, to){ return from===to ? shortDay(from) : `${shortDay(from)} to ${shortDay(to)}`; }
+
+/* Off-road periods and temporary replacements (4.6) */
+function periodsOf(v){ return Array.isArray(v && v.offRoadPeriods) ? v.offRoadPeriods.filter(p => p && p.from && p.to) : []; }
+function offRoadOn(v, date){ return periodsOf(v).find(p => date>=p.from && date<=p.to) || null; }
+function repsOf(v){ return Array.isArray(v && v.replacements) ? v.replacements.filter(r => r && r.itemId && r.from && r.to) : []; }
+// The replacement standing in for vehicle v on a date: {id, itemId, from, to, car}.
+function repOn(v, date){ const r = repsOf(v).find(x => date>=x.from && date<=x.to); return r ? {...r, car:items.get(r.itemId) || null} : null; }
+// Every period a replacement vehicle covers: [{orig, id, from, to}], earliest first.
+function coverList(rv){
+  const out = [];
+  for(const v of items.values()) if(v.kind==="vehicle" && v.id!==rv.id) repsOf(v).forEach(r => { if(r.itemId===rv.id) out.push({...r, orig:v}); });
+  return out.sort((a,b) => a.from.localeCompare(b.from));
+}
+function coveringOn(rv, date){ return coverList(rv).find(c => date>=c.from && date<=c.to) || null; }
+// Whose bookings a vehicle uses on a date: its own, or (for a replacement) the vehicle it's standing in for.
+function bookFor(v, date){ if(v && v.type==="Replacement"){ const c = coveringOn(v, date); return c ? c.orig : null; } return v; }
+// "Ford Fiesta AB12 CDE (for Kia Ceed)" on days a replacement stands in; the vehicle's own name otherwise.
+function carTitleHTML(v, date){
+  const r = v.type==="Replacement" ? null : repOn(v, date), c = v.type==="Replacement" ? coveringOn(v, date) : null;
+  if(r && r.car) return `${esc(r.car.name)} <span class="vreg">${esc(r.car.reg||"")}</span> <span class="vfor">(for ${esc(v.name)})</span>`;
+  if(c) return `${esc(v.name)} <span class="vreg">${esc(v.reg||"")}</span> <span class="vfor">(for ${esc(c.orig.name)})</span>`;
+  return `${esc(v.name)} <span class="vreg">${esc(v.reg||"")}</span>`;
+}
+// Why a vehicle can't be booked on a day (for tips and lists).
+function whyNot(v, d){
+  if(v.type==="Workboard") return "Booked on the Workboard";
+  if(v.offRoad) return "Off road" + (filled(v.offRoadNote) ? ": " + v.offRoadNote : "");
+  const p = offRoadOn(v, d); if(p) return `Off road ${spanText(p.from, p.to)}` + (filled(p.note) ? ": " + p.note : "");
+  if(filled(v.availableUntil) && d > v.availableUntil) return `Not available after ${fmtDay(v.availableUntil)}`;
+  if(v.type==="Replacement") return "Temporary replacement: booked through the vehicle it stands in for";
+  return "Not bookable";
+}
 
 /* ---------- Data ---------- */
 function start(){
@@ -176,6 +213,13 @@ function statusOf(it){
   if(left!==null && left<0) return {label:"Gone back", cls:"mute-p", rank:3, faded:true};
   if(it.type==="Workboard") return {label:"Workboard", cls:"mute-p", rank:2, faded:false}; // greyed on the board, not in the list
   if(it.offRoad) return {label:"Off road", cls:"mute-p", rank:2, faded:true};
+  const t = todayStr();
+  if(it.type==="Replacement"){
+    const c = coveringOn(it, t); if(c) return {label:"Standing in", cls:"ok-p", rank:0, faded:false};
+    return coverList(it).some(x => x.from > t) ? {label:"Not yet", cls:"mute-p", rank:2, faded:true} : {label:"Not replacing", cls:"mute-p", rank:3, faded:true};
+  }
+  if(offRoadOn(it, t)) return {label:"Off road", cls:"mute-p", rank:2, faded:true};
+  if(repOn(it, t)) return {label:"Replaced", cls:"mute-p", rank:2, faded:true};
   return {label:"Available", cls:"ok-p", rank:it.lastResort ? 1 : 0, faded:false};
 }
 function dueFlag(label, date){
@@ -184,9 +228,19 @@ function dueFlag(label, date){
   if(n<=DUE_SOON_DAYS) return `<span class="pill soon-p">${label} due ${esc(fmtDay(date))}</span>`;
   return "";
 }
+// Service due by date or by miles (whichever comes first). 4.6 adds the miles.
+function serviceLeft(it){ const due = filled(it.serviceDueMiles) ? Number(it.serviceDueMiles) : null, last = lastMiles(it.id); return due!==null && last!==null ? due - last : null; }
+function serviceFlag(it){
+  const n = daysUntil(it.serviceDue), left = serviceLeft(it);
+  if((n!==null && n<0) || (left!==null && left<=0)) return `<span class="pill warn-p">Service overdue</span>`;
+  const bits = [];
+  if(n!==null && n<=DUE_SOON_DAYS) bits.push(`due ${esc(fmtDay(it.serviceDue))}`);
+  if(left!==null && left<=SERVICE_SOON_MILES) bits.push(`in ${esc(miles(left))} miles`);
+  return bits.length ? `<span class="pill soon-p">Service ${bits.join(" or ")}</span>` : "";
+}
 function flagsHTML(it){
   const st = statusOf(it); if(st.rank===3) return "";
-  const f = [damagePills(it.id), problemPills(it.id), tripsOut(it.id).length>1 ? `<span class="pill warn-p">Out twice: check</span>` : "", dueFlag("MOT", it.motDue), dueFlag("Service", it.serviceDue)];
+  const f = [damagePills(it.id), problemPills(it.id), tripsOut(it.id).length>1 ? `<span class="pill warn-p">Out twice: check</span>` : "", dueFlag("MOT", it.motDue), serviceFlag(it)];
   if(it.lastResort) f.push(`<span class="pill mute-p">Last resort</span>`);
   return f.filter(Boolean).join(" ");
 }
@@ -196,9 +250,24 @@ function subLine(it){
   if(filled(it.availableUntil) && daysUntil(it.availableUntil)>=0) bits.push(`Temporary, until ${esc(fmtDay(it.availableUntil))}`);
   if(it.type==="Workboard" && it.active!==false) bits.push("Booked on the Workboard");
   if(it.offRoad && it.active!==false) bits.push(esc(filled(it.offRoadNote) ? "Off road: " + it.offRoadNote : "Off road for now"));
+  if(it.active!==false) bits.push(...periodLines(it).map(esc));
   if(filled(it.notes)) bits.push(esc(it.notes));
   if(damageText(it.id)) bits.push(esc(damageText(it.id)));
   return bits.join(" · ");
+}
+// Current and coming (next 14 days) off-road periods and replacements, in words.
+function periodLines(it){
+  const t = todayStr(), soon = addDays(t, 14), out = [];
+  if(it.type==="Replacement"){
+    for(const c of coverList(it)) if(c.to >= t && c.from <= soon)
+      out.push(c.from <= t ? `Until ${shortDay(c.to)} (${c.orig.reg||c.orig.name} is off the road)` : `Stands in for ${c.orig.name} ${c.orig.reg||""} ${spanText(c.from, c.to)}`);
+    return out;
+  }
+  for(const p of periodsOf(it)) if(p.to >= t && p.from <= soon)
+    out.push((p.from <= t ? `Off road until ${shortDay(p.to)}` : `Off road ${spanText(p.from, p.to)}`) + (filled(p.note) ? ": " + p.note : ""));
+  for(const r of repsOf(it)) if(r.to >= t && r.from <= soon){ const car = items.get(r.itemId), nm = car ? `${car.name} ${car.reg||""}`.trim() : "A replacement";
+    out.push(r.from <= t ? `${nm} is standing in for it until ${shortDay(r.to)}` : `${nm} stands in for it ${spanText(r.from, r.to)}`); }
+  return out;
 }
 function vehicles(){
   return [...items.values()].filter(i=>i.kind==="vehicle" && !i.deleted)
@@ -210,6 +279,8 @@ function route(parts){
   H.setCur({kind:"veh"}); H.setLastMod("veh");
   if(screen.join("/") !== (parts||[]).join("/")){ draft = null; sel = null; tripDraft = null; if(releaseOffer && !(parts[0]==="ret" && parts[1]===releaseOffer.jid)) releaseOffer = null; }
   if(!(parts && parts[0]==="v" && parts[1] && !parts[2])){ stopItemTrips(); stopItemDamage(); }
+  if(!(parts && parts[0]==="v" && periodNotice && parts[1]===periodNotice.itemId)) periodNotice = null;
+  if(screen.join("/") !== (parts||[]).join("/")) for(const k in perForm) delete perForm[k];
   if(!(parts && parts[0]==="damage" && parts[1] && parts[1]!=="new")) stopReport();
   if(!(parts && parts[0]==="damage" && parts[1]===justReported)) justReported = "";
   if(!(parts && parts[0]==="damage" && parts[1]==="new")) dmgDraft = null;
@@ -256,7 +327,7 @@ function renderHome(){
     h += `<h2>Vehicles today</h2><div class="list">${vs.map(it=>{
       const st = todayStatus(it), sub = subLine(it), fl = flagsHTML(it);
       return `<a class="item vitem${st.faded?" faded":""}" href="#/veh/v/${esc(it.id)}"><div class="main">
-        <div class="title">${esc(it.name||"Vehicle")} <span class="vreg">${esc(it.reg||"")}</span></div>
+        <div class="title">${it.type==="Replacement" ? carTitleHTML(it, todayStr()) : `${esc(it.name||"Vehicle")} <span class="vreg">${esc(it.reg||"")}</span>`}</div>
         ${st.today?`<div class="sub"><b>${st.label.startsWith("Out") ? "" : "Today: "}${st.today}</b></div>`:""}${sub?`<div class="sub">${sub}</div>`:""}${fl?`<div class="vflags">${fl}</div>`:""}</div>
         <span class="pill ${st.cls}">${esc(st.label)}</span><span class="chev">›</span></a>`; }).join("")}</div>`;
   } else {
@@ -288,12 +359,137 @@ function renderItem(id){
     ${it.offRoad ? row("Off road", esc(it.offRoadNote || "Yes, not bookable for now")) : ""}
     ${row("Mileage", lastMiles(id)!==null ? `${esc(miles(lastMiles(id)))} <span class="muted small" style="font-weight:500">${esc(fmtWhen(stateOf(id).mileageAt))}</span>` : `<span class="muted" style="font-weight:500">Set by its first trip in the app</span>`)}
     ${row("MOT due", filled(it.motDue) ? esc(fmtDay(it.motDue)) : none)}
-    ${row("Service due", [filled(it.serviceDue)?esc(fmtDay(it.serviceDue)):"", filled(it.serviceDueMiles)?esc(Number(it.serviceDueMiles).toLocaleString("en-GB"))+" miles":""].filter(Boolean).join(" or ") || none)}
+    ${row("Service due", [filled(it.serviceDue)?esc(fmtDay(it.serviceDue)):"", filled(it.serviceDueMiles)?esc(Number(it.serviceDueMiles).toLocaleString("en-GB"))+" miles"+(serviceLeft(it)!==null ? ` <span class="muted small" style="font-weight:500">(${serviceLeft(it)>0 ? `${esc(miles(serviceLeft(it)))} to go` : `${esc(miles(-serviceLeft(it)))} over`})</span>` : ""):""].filter(Boolean).join(" or ") || none)}
   </dl></div>`;
-  h += tripBlockHTML(it);
+  h += tripBlockHTML(it) + periodsHTML(it);
   h += isAdmin() ? `<div style="margin-top:18px"><a class="btn block" href="#/veh/v/${esc(id)}/edit">Edit vehicle (admin)</a></div>`
                  : `<p class="muted small" style="margin-top:14px">Only admins can change vehicle details.</p>`;
   document.getElementById("app").innerHTML = h;
+}
+
+/* Off-road periods and temporary replacements (4.6), on the vehicle page. Everyone sees them; admins add and remove
+   them here (saved straight away, not through the edit form). */
+const perForm = {};            // what's typed in the add forms, kept across redraws
+let periodNotice = null;       // {itemId, html}: bookings found in a newly added off-road period
+function pf(k, dflt){ return perForm[k]!==undefined ? perForm[k] : (dflt||""); }
+function periodsHTML(it){
+  const t = todayStr(), adm = isAdmin(), active = it.active!==false;
+  let h = "";
+  if(periodNotice && periodNotice.itemId===it.id) h += periodNotice.html;
+  if(it.type==="Replacement"){
+    const cov = coverList(it).filter(c => c.to >= t);
+    h += `<h2>Standing in for</h2>` + (cov.length ? `<div class="list">${cov.map(c => `<a class="item" style="min-height:52px" href="#/veh/v/${esc(c.orig.id)}"><div class="main"><div class="title">${esc(c.orig.name)} <span class="vreg">${esc(c.orig.reg||"")}</span></div><div class="sub">${esc(spanText(c.from, c.to))}${c.from<=t ? " (now)" : ""}</div></div><span class="chev">›</span></a>`).join("")}</div>`
+      : `<p class="muted small">Not standing in for any vehicle now or later.${adm ? " Add it from the vehicle it replaces (that vehicle's page, Temporary replacements)." : ""}</p>`);
+    return h;
+  }
+  if(it.type==="Workboard" || !active) return h;
+  const offs = periodsOf(it).filter(p => p.to >= t).sort((a,b) => a.from.localeCompare(b.from));
+  const reps = repsOf(it).filter(r => r.to >= t).sort((a,b) => a.from.localeCompare(b.from));
+  const dateIn = (k, label, dflt) => `<div class="field"><label for="${k}">${label}</label><input type="date" id="${k}" data-pf="${k}" value="${esc(pf(k, dflt))}"></div>`;
+  h += `<h2>Off road periods</h2>`;
+  h += offs.length ? `<div class="list">${offs.map(p => `<div class="item" style="min-height:52px"><div class="main"><div class="title" style="font-size:15px">${esc(spanText(p.from, p.to))}${p.from<=t ? " (now)" : ""}</div>${filled(p.note)?`<div class="sub">${esc(p.note)}</div>`:""}</div>
+      ${adm ? `<button class="btn small-btn" data-vact="per-del" data-item="${esc(it.id)}" data-pid="${esc(p.id)}">Remove</button>` : ""}</div>`).join("")}</div>` : `<p class="muted small">None planned.</p>`;
+  if(adm) h += `<div class="panel" style="margin-top:8px"><p style="margin:0 0 6px"><b>Add an off-road period</b> <span class="muted small">(admin)</span></p>
+    <p class="muted small" style="margin:0 0 8px">It can't be booked on those days. Anyone already booked is shown on the board and on their home screen, and you'll see who to tell. If a replacement takes over its bookings, use Temporary replacements below instead.</p>
+    <div class="rgdates">${dateIn("or_from","From",t)}${dateIn("or_to","To","")}</div>
+    <div class="field" style="margin-top:8px"><label for="or_note">Reason <span class="unit">optional, shown to everyone</span></label><input type="text" id="or_note" data-pf="or_note" value="${esc(pf("or_note"))}" autocomplete="off" placeholder="e.g. Service at Kia, Taunton"></div>
+    <div class="row" style="margin-top:8px"><button class="btn" data-vact="per-add" data-item="${esc(it.id)}">Add off-road period</button></div><p class="warn" id="or_err"></p></div>`;
+  h += `<h2>Temporary replacements</h2>`;
+  h += reps.length ? `<div class="list">${reps.map(r => { const car = items.get(r.itemId) || {name:"Replacement", reg:""};
+      return `<div class="item" style="min-height:52px"><a class="main" href="#/veh/v/${esc(r.itemId)}" style="text-decoration:none;color:inherit"><div class="title" style="font-size:15px">${esc(car.name)} <span class="vreg">${esc(car.reg||"")}</span></div><div class="sub">${esc(spanText(r.from, r.to))}${r.from<=t ? " (now)" : ""}</div></a>
+      ${adm ? `<button class="btn small-btn" data-vact="rep-del" data-item="${esc(it.id)}" data-rid="${esc(r.id)}">Remove</button>` : ""}</div>`; }).join("")}</div>` : `<p class="muted small">None.</p>`;
+  if(adm) h += `<div class="panel" style="margin-top:8px"><p style="margin:0 0 6px"><b>Add a temporary replacement</b> <span class="muted small">(admin)</span></p>
+    <p class="muted small" style="margin:0 0 8px">For when this vehicle is in for repair and another one stands in. Bookings stay as they are and are shown as e.g. "Ford Fiesta (for ${esc(it.name)})". The replacement is taken out and returned in the app as usual and keeps its own mileage.</p>
+    <div class="grid"><div class="field"><label for="rp_name">Replacement's name</label><input type="text" id="rp_name" data-pf="rp_name" value="${esc(pf("rp_name"))}" autocomplete="off" placeholder="e.g. Ford Fiesta"></div>
+      <div class="field"><label for="rp_reg">Registration</label><input type="text" id="rp_reg" data-pf="rp_reg" value="${esc(pf("rp_reg"))}" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false" placeholder="e.g. AB12 CDE"></div></div>
+    <div class="rgdates" style="margin-top:8px">${dateIn("rp_from","From",t)}${dateIn("rp_to","To","")}</div>
+    <div class="row" style="margin-top:8px"><button class="btn" data-vact="rep-add" data-item="${esc(it.id)}">Add replacement</button></div><p class="warn" id="rp_err"></p></div>`;
+  return h;
+}
+function readPer(){ document.querySelectorAll("main [data-pf]").forEach(el => { perForm[el.dataset.pf] = el.value; }); }
+const reDate = /^\d{4}-\d{2}-\d{2}$/;
+function overlaps(list, from, to, skipId){ return list.find(x => x.id!==skipId && !(to < x.from || from > x.to)) || null; }
+function addPeriod(id){
+  if(!isAdmin()) return; readPer();
+  const it = items.get(id), err = document.getElementById("or_err"), fail = m => { if(err) err.textContent = m; };
+  if(!it) return;
+  const from = pf("or_from", todayStr()), to = pf("or_to"), note = String(pf("or_note")).trim().slice(0,120);
+  if(!reDate.test(from) || !reDate.test(to)) return fail("Pick the first and last day it's off road.");
+  if(to < from) return fail("The last day is before the first.");
+  if(to < todayStr()) return fail("That period is already over.");
+  const clash = overlaps(periodsOf(it), from, to); if(clash) return fail(`It's already off road ${spanText(clash.from, clash.to)}. Remove that period first, or pick other days.`);
+  const p = {id:"or_"+H.uid(), from, to, note, by:me(), at:nowISO()};
+  writeItem(id, {offRoadPeriods:[...periodsOf(it), p]}, false);
+  items.set(id, {...it, offRoadPeriods:[...periodsOf(it), p]});
+  for(const k of ["or_from","or_to","or_note"]) delete perForm[k];
+  H.toast(`Off road ${spanText(from, to)}`);
+  checkPeriodBookings(it, p);
+  render(true);
+}
+// Who's already booked in a new off-road period: shown on the vehicle page so the admin can tell them.
+async function checkPeriodBookings(it, p){
+  periodNotice = {itemId:it.id, html:`<p class="notice small">Checking bookings ${esc(spanText(p.from, p.to))}…</p>`}; render(true);
+  slotsExtra.clear();
+  const ok = await fetchSlots(p.from, p.to);
+  const found = ok ? [...slotsExtra.values()].filter(x => x.itemId===it.id && x.date>=p.from && x.date<=p.to && peopleOf(x).length)
+    .sort((a,b) => a.date.localeCompare(b.date) || SLOTS.indexOf(a.slot)-SLOTS.indexOf(b.slot)) : [];
+  slotsExtra.clear();
+  const byDay = new Map(); found.forEach(x => { const k = x.date; if(!byDay.has(k)) byDay.set(k, []); byDay.get(k).push(`${x.slot} ${peopleOf(x).join("/")}`); });
+  const people = [...new Set(found.flatMap(peopleOf))];
+  periodNotice = {itemId:it.id, html: !ok ? `<p class="notice err-notice small">Couldn't check the bookings in that period (no signal?). Look at the month board for red-outlined cells.</p>`
+    : !found.length ? `<p class="notice small">Nobody is booked on the ${esc(it.name)} ${esc(spanText(p.from, p.to))}.</p>`
+    : `<div class="notice err-notice small"><p style="margin:0 0 4px"><b>Already booked ${esc(spanText(p.from, p.to))}:</b> tell ${esc(people.join(", "))} to book another vehicle. Their bookings stay on the board with a red outline until they're cleared.</p>
+      <ul style="margin:0;padding-left:18px">${[...byDay.entries()].map(([d, l]) => `<li>${esc(dayLabel(d))}: ${esc(l.join(", "))}</li>`).join("")}</ul></div>`};
+  refresh();
+}
+function delPeriod(id, pid){
+  if(!isAdmin()) return;
+  const it = items.get(id), p = periodsOf(it).find(x => x.id===pid); if(!p) return;
+  if(!confirm(`Remove the off-road period ${spanText(p.from, p.to)}? The ${it.name} becomes bookable on those days again.`)) return;
+  const list = periodsOf(it).filter(x => x.id!==pid);
+  writeItem(id, {offRoadPeriods:list}, false); items.set(id, {...it, offRoadPeriods:list});
+  if(periodNotice && periodNotice.itemId===id) periodNotice = null;
+  H.toast("Removed"); render(true);
+}
+function addReplacement(id){
+  if(!isAdmin()) return; readPer();
+  const it = items.get(id), err = document.getElementById("rp_err"), fail = m => { if(err) err.textContent = m; };
+  if(!it) return;
+  const name = String(pf("rp_name")).trim(), reg = normReg(pf("rp_reg")), from = pf("rp_from", todayStr()), to = pf("rp_to");
+  if(!name) return fail("Give the replacement a name, e.g. Ford Fiesta.");
+  if(!reg) return fail("Enter the replacement's registration.");
+  if(!reDate.test(from) || !reDate.test(to)) return fail("Pick the first and last day it stands in.");
+  if(to < from) return fail("The last day is before the first.");
+  if(to < todayStr()) return fail("That period is already over.");
+  const mine = overlaps(repsOf(it), from, to); if(mine) return fail(`A replacement already stands in ${spanText(mine.from, mine.to)}. Remove it first, or pick other days.`);
+  const compact = r => normReg(r).replace(/[^A-Z0-9]/g,"");
+  let car = [...items.values()].find(x => x.kind==="vehicle" && compact(x.reg)===compact(reg));
+  if(car && car.id===id) return fail("That's this vehicle's own registration.");
+  if(car && car.type!=="Replacement") return fail(`${reg} is already on the list as ${car.name} (${car.type||"Pool"}). A replacement must be a vehicle that isn't otherwise bookable.`);
+  if(car){
+    const busy = coverList(car).find(c => !(to < c.from || from > c.to));
+    if(busy) return fail(`${car.name} ${reg} is already standing in for ${busy.orig.name} ${spanText(busy.from, busy.to)}.`);
+    const fix = {}; if(car.active===false) fix.active = true; if(car.name!==name) fix.name = name;
+    if(Object.keys(fix).length){ writeItem(car.id, fix, false); items.set(car.id, {...car, ...fix}); }
+  } else {
+    const newId = items.has(regId(reg)) ? "veh_"+H.uid() : regId(reg);
+    const v = cleanDraft({...blankDraft(), type:"Replacement", name, reg, notes:""});
+    writeItem(newId, v, true); car = {...v, id:newId}; items.set(newId, car);
+  }
+  const r = {id:"rp_"+H.uid(), itemId:car.id, from, to, by:me(), at:nowISO()};
+  writeItem(id, {replacements:[...repsOf(it), r]}, false); items.set(id, {...it, replacements:[...repsOf(it), r]});
+  for(const k of ["rp_name","rp_reg","rp_from","rp_to"]) delete perForm[k];
+  H.toast(`${name} stands in for the ${it.name} ${spanText(from, to)}`);
+  render(true);
+}
+function delReplacement(id, rid){
+  if(!isAdmin()) return;
+  const it = items.get(id), r = repsOf(it).find(x => x.id===rid); if(!r) return;
+  const car = items.get(r.itemId) || {name:"the replacement"};
+  if(!confirm(`Remove ${car.name} as the ${it.name}'s replacement ${spanText(r.from, r.to)}? Bookings stay on the ${it.name}.`)) return;
+  const list = repsOf(it).filter(x => x.id!==rid);
+  writeItem(id, {replacements:list}, false); items.set(id, {...it, replacements:list});
+  H.toast("Removed"); render(true);
 }
 
 /* Add / edit form. Kept in "draft" until Save, so a sync update can't wipe it. */
@@ -314,8 +510,9 @@ function renderEdit(id){
   document.getElementById("app").innerHTML = errHTML() + `<div class="panel"><div class="grid">
     ${inp("name","Name",'placeholder="e.g. Kia Sportage"')}
     ${inp("reg","Registration",'autocapitalize="characters" autocorrect="off" spellcheck="false" placeholder="e.g. AV25 NBK"')}
-    <div class="field wide"><label>Type</label>${segHTML("type", TYPES.map(t=>[t, t==="Workboard"?"Workboard (greyed out)":t]), d.type)}
-      <p class="muted small" style="margin:4px 0 0">Workboard vehicles are booked on the Workboard. They're listed here greyed out; change them to Pool to make them bookable.</p></div>
+    <div class="field wide"><label>Type</label>${segHTML("type", TYPES.map(t=>[t, t==="Workboard"?"Workboard (greyed out)":t==="Replacement"?"Temporary replacement":t]), d.type)}
+      <p class="muted small" style="margin:4px 0 0">Workboard vehicles are booked on the Workboard. They're listed here greyed out; change them to Pool to make them bookable.
+      Temporary replacements aren't booked themselves: add them from the page of the vehicle they stand in for.</p></div>
     <div class="field wide"><label for="v_notes">Notes <span class="unit">shown on the board</span></label><textarea id="v_notes" data-vk="notes" rows="2" placeholder="e.g. Roof rack. Best for bat surveys.">${esc(d.notes)}</textarea></div>
     ${inp("priorityFor","Priority for",'autocapitalize="characters" autocorrect="off" spellcheck="false" placeholder="e.g. FT"',"initials, optional")}
     <div class="field wide"><label>Last resort</label>${segHTML("lastResort", [[false,"No"],[true,"Yes, use other vehicles first"]], d.lastResort)}</div>
@@ -324,7 +521,8 @@ function renderEdit(id){
     ${date("serviceDue","Service due")}
     <div class="field wide"><label for="v_serviceDueMiles">Service due at <span class="unit">miles, optional</span></label><input type="text" id="v_serviceDueMiles" data-vk="serviceDueMiles" inputmode="numeric" value="${esc(d.serviceDueMiles)}" autocomplete="off"></div>
     <div class="field wide"><label>Bookable</label>${segHTML("offRoad", [[false,"Yes"],[true,"No, off road for now"]], d.offRoad)}
-      <p class="muted small" style="margin:4px 0 0">Off road vehicles are greyed out like Workboard vehicles and can't be booked. Existing bookings stay on the board.</p></div>
+      <p class="muted small" style="margin:4px 0 0">Off road vehicles are greyed out like Workboard vehicles and can't be booked. Existing bookings stay on the board.
+      For set dates (e.g. a service next week), use "Add an off-road period" on the vehicle page instead.</p></div>
     <div class="field wide"><label for="v_offRoadNote">Off road reason <span class="unit">optional, shown to everyone</span></label><input type="text" id="v_offRoadNote" data-vk="offRoadNote" value="${esc(d.offRoadNote)}" autocomplete="off" placeholder="e.g. In for repair until Friday"></div>
     <div class="field wide"><label>In use</label>${segHTML("active", [[true,"Yes"],[false,"No, sold or gone"]], d.active)}</div>
     ${it ? `<div class="field wide"><label for="v_correctMiles">Correct the mileage <span class="unit">leave blank unless it's wrong${lastMiles(id)!==null ? `; now ${esc(miles(lastMiles(id)))}` : ""}</span></label><input type="text" id="v_correctMiles" data-vk="correctMiles" inputmode="numeric" value="${esc(d.correctMiles)}" autocomplete="off"></div>`
@@ -428,14 +626,16 @@ function myInitials(){
   return String((H.user()||{}).displayName||"").split(/\s+/).filter(Boolean).map(w=>w[0].toUpperCase()).join("");
 }
 function knownInitials(){ return new Set([...staff.values()].filter(p=>!p.left && filled(p.initials)).map(p=>String(p.initials).toUpperCase())); }
-// Can this vehicle be booked on this day? Workboard vehicles and temporary vehicles after their date can't.
+// Can this vehicle be booked on this day? Workboard vehicles, temporary vehicles after their date and vehicles in
+// an off-road period can't. Replacements aren't booked themselves: they use the bookings of the vehicle they stand in for.
 function bookable(v, date){
-  if(!v || v.active===false || v.type==="Workboard" || v.offRoad) return false;
+  if(!v || v.active===false || v.type==="Workboard" || v.type==="Replacement" || v.offRoad) return false;
+  if(offRoadOn(v, date)) return false;
   if(filled(v.availableUntil) && date > v.availableUntil) return false;
   return true;
 }
 function poolForMonth(ym){
-  return vehicles().filter(v => v.active!==false && !(filled(v.availableUntil) && v.availableUntil < ym+"-01"));
+  return vehicles().filter(v => v.active!==false && v.type!=="Replacement" && !(filled(v.availableUntil) && v.availableUntil < ym+"-01"));
 }
 
 function watchQuery(from, to, map, onDone){
@@ -468,8 +668,9 @@ function todayStatus(it){
   const st = statusOf(it), out = tripsOut(it.id)[0];
   if(out) return {...st, label:`Out with ${out.initials||whoName(out.by)}`, cls:"out-p", faded:false, today:esc(`Since ${fmtWhen(out.startAt)}${out.ref ? " · " + out.ref : ""}`)};
   if(st.rank>=2) return st;
-  const t = todayStr(), bits = SLOTS.map(s => { const p = peopleOf(getSlot(it.id, t, s)); return p.length ? `${s} ${p.join("/")}` : ""; }).filter(Boolean);
-  if(!bookable(it, t)) return {...st, label:"Gone back", cls:"mute-p", faded:true};
+  const t = todayStr(), bk = bookFor(it, t) || it;   // a replacement shows the bookings of the vehicle it stands in for
+  const bits = SLOTS.map(s => { const p = peopleOf(getSlot(bk.id, t, s)); return p.length ? `${s} ${p.join("/")}` : ""; }).filter(Boolean);
+  if(!bookable(bk, t)) return {...st, label:"Gone back", cls:"mute-p", faded:true};
   return bits.length ? {...st, label:"Booked today", cls:"soon-p", today:esc(bits.join(" · "))} : st;
 }
 function myTripsHTML(){
@@ -487,14 +688,19 @@ function myBookingsHTML(){
     const k = s.date+"|"+s.itemId; if(!rows.has(k)) rows.set(k, []); rows.get(k).push(s.slot);
   }
   if(!rows.size) return "";
+  let clashes = 0;
   const list = [...rows.entries()].sort((a,b)=>a[0].localeCompare(b[0])).map(([k, sl]) => {
     const [date, id] = k.split("|"), v = items.get(id);
     sl.sort((a,b)=>SLOTS.indexOf(a)-SLOTS.indexOf(b));
-    const canTake = date===todayStr() && !tripsOut(id).length && !myTrips().some(j=>j.itemId===id);
-    return `<div class="item" style="min-height:52px"><a class="main" href="#/veh/day/${date}" style="text-decoration:none;color:inherit"><div class="title">${esc(date===todayStr() ? "Today" : dayLabel(date))} · ${esc(sl.join(", "))}</div><div class="sub">${esc(v.name)} ${esc(v.reg||"")}</div></a>
-      ${canTake ? `<a class="btn hv small-btn" href="#/veh/out/${esc(id)}">Take out</a>` : `<span class="chev">›</span>`}</div>`;
+    // On days a replacement stands in, the replacement is the one to take out.
+    const r = repOn(v, date), car = r && r.car ? r.car : v, off = !bookable(v, date) && v.type!=="Workboard";
+    if(off) clashes++;
+    const canTake = !off && date===todayStr() && car.active!==false && !tripsOut(car.id).length && !myTrips().some(j=>j.itemId===car.id);
+    return `<div class="item${off?" vclash":""}" style="min-height:52px"><a class="main" href="#/veh/day/${date}" style="text-decoration:none;color:inherit"><div class="title">${esc(date===todayStr() ? "Today" : dayLabel(date))} · ${esc(sl.join(", "))}</div><div class="sub">${carTitleHTML(v, date)}</div>
+      ${off ? `<div class="sub vwarn">${esc(whyNot(v, date))}. Book another vehicle.</div>` : ""}</a>
+      ${canTake ? `<a class="btn hv small-btn" href="#/veh/out/${esc(car.id)}">Take out</a>` : `<span class="chev">›</span>`}</div>`;
   }).join("");
-  return `<h2>Your bookings (${esc(mine)}), next two weeks</h2><div class="list">${list}</div>`;
+  return `<h2>Your bookings (${esc(mine)}), next two weeks</h2>${clashes ? `<p class="notice err-notice small">${clashes===1 ? "One of your bookings is" : `${clashes} of your bookings are`} on a vehicle that's now off road. Book another vehicle for ${clashes===1 ? "it" : "them"}.</p>` : ""}<div class="list">${list}</div>`;
 }
 
 /* Month board */
@@ -519,11 +725,19 @@ function renderBoard(ym){
   const mine = myInitials(), t = todayStr();
   let head1 = `<tr><th class="corner" colspan="2" rowspan="2">${esc(dayLabel(ym+"-01",{month:"short", year:"numeric"}))}</th>`;
   let head2 = `<tr>`;
+  const m0 = ym+"-01", m1 = ym+"-31", focus = ym===t.slice(0,7) ? t : m0;
   for(const v of vs){
     const wb = v.type==="Workboard" || !!v.offRoad;
-    const x = [damageText(v.id) ? esc(damageText(v.id)) : "", v.type==="Workboard" ? "Booked on the Workboard" : "", v.offRoad ? esc("Off road" + (filled(v.offRoadNote) ? ": " + v.offRoadNote : "")) : "", filled(v.priorityFor) ? `Priority for ${esc(v.priorityFor)}` : "",
+    // Off-road periods and replacements that touch this month (4.6).
+    const offs = periodsOf(v).filter(p => p.to >= m0 && p.from <= m1).map(p => `Off road ${spanText(p.from, p.to)}${filled(p.note) ? ": " + p.note : ""}`);
+    const reps = repsOf(v).filter(r => r.to >= m0 && r.from <= m1), repNow = repOn(v, focus);
+    const repTxt = reps.map(r => { const car = items.get(r.itemId); return `${car ? `${car.name} ${car.reg||""}`.trim() : "Replacement"} ${spanText(r.from, r.to)}`; });
+    const x = [damageText(v.id) ? esc(damageText(v.id)) : "", v.type==="Workboard" ? "Booked on the Workboard" : "", v.offRoad ? esc("Off road" + (filled(v.offRoadNote) ? ": " + v.offRoadNote : "")) : "",
+      ...offs.map(o => `<b class="vwarn">${esc(o)}</b>`), ...repTxt.map(o => `<b>${esc(o)}</b>`), filled(v.priorityFor) ? `Priority for ${esc(v.priorityFor)}` : "",
       filled(v.availableUntil) ? `Until ${esc(fmtDay(v.availableUntil))}` : "", v.lastResort ? "Last resort" : "", filled(v.notes) ? esc(v.notes) : ""].filter(Boolean).join(" · ");
-    head1 += `<th class="vh${wb?" wb":""}${v.lastResort?" lr":""}" colspan="3" title="${esc([v.name, v.reg, v.notes].filter(Boolean).join(" · "))}"><a href="#/veh/v/${esc(v.id)}"><span class="nm">${esc(v.name)}</span> <span class="r">${esc(v.reg||"")}</span></a>${x?`<span class="x">${x}</span>`:""}</th>`;
+    const nm = repNow && repNow.car ? `<span class="nm">${esc(repNow.car.name)}</span> <span class="r">${esc(repNow.car.reg||"")}</span> <span class="vfor">(for ${esc(v.name)})</span>`
+      : `<span class="nm">${esc(v.name)}</span> <span class="r">${esc(v.reg||"")}</span>`;
+    head1 += `<th class="vh${wb?" wb":""}${v.lastResort?" lr":""}" colspan="3" title="${esc([v.name, v.reg, v.notes, ...offs, ...repTxt].filter(Boolean).join(" · "))}"><a href="#/veh/v/${esc(v.id)}">${nm}</a>${x?`<span class="x">${x}</span>`:""}</th>`;
     head2 += SLOTS.map((s,i)=>`<th class="sh${i===0?" v0":""}${wb?" wb":""}">${s}</th>`).join("");
   }
   head1 += `</tr>`; head2 += `</tr>`;
@@ -531,15 +745,17 @@ function renderBoard(ym){
     const bh = BANK_HOLS[d], cls = [isWeekend(d)?"wk":"", bh?"bh":"", d===t?"today":""].filter(Boolean).join(" ");
     const cells = boardCols.map(({v, slot}, c) => {
       const s = getSlot(v.id, d, slot), p = peopleOf(s), n = noteOf(s);
-      const ok = bookable(v, d), wb = v.type==="Workboard";
-      const k = ["c", slot==="AM"?"v0":"", wb?"wbc":(!ok?"off":""), mine && p.includes(mine)?"mine":""].filter(Boolean).join(" ");
-      const tip = ok ? [p.join("/"), n].filter(Boolean).join(" · ") : [p.join("/"), wb ? "Booked on the Workboard" : v.offRoad ? "Off road" + (filled(v.offRoadNote) ? ": " + v.offRoadNote : "") : `Not available after ${fmtDay(v.availableUntil)}`].filter(Boolean).join(" · ");
+      const ok = bookable(v, d), wb = v.type==="Workboard", rp = ok ? repOn(v, d) : null;
+      const k = ["c", slot==="AM"?"v0":"", wb?"wbc":(!ok?"off":""), !ok && !wb && p.length?"clash":"", rp?"rep":"", mine && p.includes(mine)?"mine":""].filter(Boolean).join(" ");
+      const tip = ok ? [p.join("/"), n, rp && rp.car ? `${rp.car.name} ${rp.car.reg||""} stands in` : ""].filter(Boolean).join(" · ")
+        : [p.join("/"), whyNot(v, d), p.length && !wb ? "Booked: needs another vehicle" : ""].filter(Boolean).join(" · ");
       return `<td class="${k}" data-r="${r}" data-c="${c}"${tip?` title="${esc(tip)}"`:""}>${esc(p.join("/"))}${n?`<span class="n">${esc(n)}</span>`:""}</td>`;
     }).join("");
     return `<tr class="${cls}"${bh?` title="${esc(bh)}"`:""}><th class="dn">${esc(dayLabel(d,{weekday:"short"}))}</th><th class="dd">${+d.slice(8)}</th>${cells}</tr>`;
   }).join("");
   h += `<div class="vwrap" id="vwrap"><table class="vboard" id="vboard"><thead>${head1}${head2}</thead><tbody>${body}</tbody></table></div>
-    <p class="muted small" style="margin-top:8px">Your bookings are highlighted. Weekends and bank holidays are shaded. Hover over a day to see the bank holiday's name.</p>`;
+    <p class="muted small" style="margin-top:8px">Your bookings are highlighted. Weekends and bank holidays are shaded. Hover over a day to see the bank holiday's name.
+      Hatched cells can't be booked (off road); a red outline is a booking that needs another vehicle. Dotted cells: a replacement stands in that day (the vehicle's page says which).</p>`;
   const keep = document.getElementById("vwrap"), sx = keep ? keep.scrollLeft : 0, sy = keep ? keep.scrollTop : null;
   app.innerHTML = h;
   // The second header row sticks just under the first.
@@ -587,18 +803,22 @@ function renderDay(d){
   if(isWeekend(d) || bh) h += `<p class="notice small">${esc(bh || "Weekend")}</p>`;
   if(!loaded.items || !monthLoaded){ app.innerHTML = h + waitHTML(); return; }
   const mine = myInitials();
-  const vs = vehicles().filter(v => v.active!==false);
+  const vs = vehicles().filter(v => v.active!==false && v.type!=="Replacement");   // replacements show on the vehicle they stand in for
   const pool = vs.filter(v => bookable(v, d)), other = vs.filter(v => !bookable(v, d));
   h += `<div class="list vday">${pool.map(v => {
     const sl = SLOTS.map(s => { const x = getSlot(v.id, d, s), p = peopleOf(x), n = noteOf(x);
       return `<button type="button" class="vslot${mine && p.includes(mine)?" mine":""}${p.length||n?" taken":""}" data-vact="day-slot" data-item="${esc(v.id)}" data-slot="${s}" aria-label="${esc(v.name)} ${SLOT_NAMES[s]}: ${esc(p.join(", ")||"free")}">
         <small>${s}</small><span>${esc(p.join("/")) || "–"}</span>${n?`<em>${esc(n)}</em>`:""}</button>`; }).join("");
     const sub = subLine(v);
-    return `<div class="panel"><div><b>${esc(v.name)}</b> <span class="vreg">${esc(v.reg||"")}</span>${sub?`<div class="sub muted small">${sub}</div>`:""}</div>
+    return `<div class="panel"><div><b>${carTitleHTML(v, d)}</b>${sub?`<div class="sub muted small">${sub}</div>`:""}</div>
       <div class="slots">${sl}</div>
       <div class="row" style="margin-top:8px"><button type="button" class="btn small-btn" data-vact="day-all" data-item="${esc(v.id)}">Whole day</button><button type="button" class="btn small-btn" data-vact="day-range" data-item="${esc(v.id)}">Several days</button></div></div>`;
   }).join("") || `<div class="panel empty"><p class="muted">No vehicles can be booked on this day.</p></div>`}</div>`;
-  if(other.length) h += `<h2>Not bookable here</h2><div class="list">${other.map(v=>`<div class="item faded" style="min-height:52px"><div class="main"><div class="title">${esc(v.name)} <span class="vreg">${esc(v.reg||"")}</span></div><div class="sub">${v.type==="Workboard" ? "Booked on the Workboard" : v.offRoad ? esc("Off road" + (filled(v.offRoadNote) ? ": " + v.offRoadNote : "")) : `Not available after ${esc(fmtDay(v.availableUntil))}`}</div></div></div>`).join("")}</div>`;
+  if(other.length) h += `<h2>Not bookable here</h2><div class="list">${other.map(v=>{
+    // Bookings made before the vehicle went off road: they need another vehicle.
+    const left = v.type==="Workboard" ? [] : SLOTS.map(s => { const p = peopleOf(getSlot(v.id, d, s)); return p.length ? `${s} ${p.join("/")}` : ""; }).filter(Boolean);
+    return `<div class="item faded${left.length?" vclash":""}" style="min-height:52px"><a class="main" href="#/veh/v/${esc(v.id)}" style="text-decoration:none;color:inherit"><div class="title">${esc(v.name)} <span class="vreg">${esc(v.reg||"")}</span></div><div class="sub">${esc(whyNot(v, d))}</div>
+      ${left.length ? `<div class="sub vwarn">Still booked: ${esc(left.join(" · "))}. Needs another vehicle.</div>` : ""}</a></div>`; }).join("")}</div>`;
   app.innerHTML = h;
 }
 
@@ -704,8 +924,27 @@ function undoLast(){
   const u = lastUndo; lastUndo = null;
   const n = writeSlots(u, true); H.toast(n ? `Undone (${n} slot${n===1?"":"s"})` : "Nothing to undo.");
 }
+// Booked cells that can no longer be booked (off road): they can still be cleared.
+function selBookedOff(){
+  const q = selRect(), out = []; if(!q) return out;
+  for(let r=q.r0; r<=q.r1; r++) for(let c=q.c0; c<=q.c1; c++){
+    const col = boardCols[c], d = boardDays[r];
+    if(col && d && col.v.type!=="Workboard" && !bookable(col.v, d) && peopleOf(getSlot(col.v.id, d, col.slot)).length) out.push({itemId:col.v.id, date:d, slot:col.slot});
+  }
+  return out;
+}
+// A tap or Delete on a booking in an off-road period: offer to clear it (it can't be changed to anything else).
+function clearOffRoad(list, v){
+  const booked = list.filter(x => peopleOf(getSlot(x.itemId, x.date, x.slot)).length || noteOf(getSlot(x.itemId, x.date, x.slot)));
+  const why = v ? whyNot(v, list[0].date) : "Can't be booked";
+  if(!booked.length){ H.toast(`That slot can't be booked. ${why}.`); return; }
+  const who = [...new Set(booked.flatMap(x => peopleOf(getSlot(x.itemId, x.date, x.slot))))].join(", ");
+  if(!confirm(`${why}.\n\nClear ${booked.length===1 ? "the booking" : `${booked.length} bookings`} by ${who || "someone"}? Make sure they know to book another vehicle.`)) return;
+  const n = writeSlots(booked.map(x => ({...x, people:[], note:""})));
+  if(n) H.toast(`Cleared ${n} slot${n===1?"":"s"}`);
+}
 function clearSelection(){
-  const targets = selTargets().filter(x => { const s = getSlot(x.itemId, x.date, x.slot); return peopleOf(s).length || noteOf(s); });
+  const targets = [...selTargets(), ...selBookedOff()].filter(x => { const s = getSlot(x.itemId, x.date, x.slot); return peopleOf(s).length || noteOf(s); });
   if(!targets.length) return;
   const mine = myInitials(), others = new Set();
   targets.forEach(x => peopleOf(getSlot(x.itemId, x.date, x.slot)).forEach(p => { if(p!==mine) others.add(p); }));
@@ -1172,6 +1411,12 @@ table.vboard{border-collapse:separate;border-spacing:0;font-size:13px;user-selec
 .vslot em{font-style:normal;font-weight:500;font-size:11px;color:var(--muted);max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .vslot.taken{background:var(--surface)}
 .vslot.mine{border-color:var(--hv);background:color-mix(in srgb,var(--hv) 18%,var(--surface))}
+.vfor{font-weight:500;font-size:.85em;color:var(--muted);white-space:nowrap}
+.vwarn{color:var(--warn-text,#b3261e)}
+.item.vclash{border-color:var(--warn)}
+.vboard td.c.clash{box-shadow:inset 0 0 0 2px var(--warn);color:var(--warn-text,#b3261e);cursor:pointer}
+.vboard td.c.rep{background-image:radial-gradient(color-mix(in srgb,var(--hv) 55%,transparent) 1px,transparent 1.3px);background-size:6px 6px}
+.vboard th.vh .vfor{display:block;font-size:11.5px}
 `;
 
 /* ---------- Taking out and returning (4.1) ---------- */
@@ -1275,8 +1520,14 @@ function renderOut(id){
   if(!v){ app.innerHTML = `<div class="panel empty"><p class="muted">This vehicle isn't on the list.</p></div>`; return; }
   if(!tripDraft || tripDraft.kind!=="out" || tripDraft.itemId!==id) tripDraft = blankTrip(id);
   const d = tripDraft, last = lastMiles(id), st = stateOf(id), t = todayStr(), sl = slotNow();
-  const mine = myInitials(), ppl = peopleOf(getSlot(id, t, sl)), out = tripsOut(id);
-  let h = errHTML() + `<div class="panel" style="margin-bottom:10px"><b>${esc(v.name)}</b> <span class="vreg">${esc(v.reg||"")}</span>${filled(v.notes)?`<div class="muted small">${esc(v.notes)}</div>`:""}</div>`;
+  const bk = bookFor(v, t);   // whose bookings apply: a replacement uses those of the vehicle it stands in for
+  const mine = myInitials(), ppl = bk ? peopleOf(getSlot(bk.id, t, sl)) : [], out = tripsOut(id);
+  let h = errHTML() + `<div class="panel" style="margin-bottom:10px"><b>${carTitleHTML(v, t)}</b>${filled(v.notes)?`<div class="muted small">${esc(v.notes)}</div>`:""}</div>`;
+  const rp = v.type==="Replacement" ? null : repOn(v, t);
+  if(rp && rp.car) h += `<p class="notice err-notice"><b>${esc(v.name)} is off the road.</b> ${esc(rp.car.name)} ${esc(rp.car.reg||"")} is standing in for it until ${esc(shortDay(rp.to))}. <a href="#/veh/out/${esc(rp.car.id)}">Take out the ${esc(rp.car.name)}</a> instead.</p>`;
+  const orp = offRoadOn(v, t);
+  if(orp) h += `<p class="notice err-notice"><b>Off road until ${esc(shortDay(orp.to))}.</b> ${esc(orp.note||"An admin has marked it off road.")}</p>`;
+  if(v.type==="Replacement" && !bk) h += `<p class="muted small" style="margin:0 2px 10px">Temporary replacement, not standing in for a vehicle today. The trip and mileage are still recorded.</p>`;
   if(out.length) h += `<p class="notice err-notice">Already out with ${esc(out.map(j=>j.initials||whoName(j.by)).join(", "))} since ${esc(fmtWhen(out[0].startAt))}. If it's back, <a href="#/veh/ret/${esc(out[0].id)}">return it for them</a> first.</p>`;
   const dmg = damageAlert(id);
   if(dmg.length) h += `<p class="notice${dmg.some(x=>x.safe===false)?" err-notice":""}"><b>${dmg.some(x=>x.safe===false) ? "Damage reported: not safe to drive." : "Damage already reported (safe to drive)."}</b> ${esc(dmg.map(x=>x.description).join("; ").slice(0,200))} <a href="#/veh/v/${esc(id)}">Details</a></p>`;
@@ -1285,7 +1536,7 @@ function renderOut(id){
   if(unsafe.length) h += `<p class="notice err-notice"><b>Reported not safe to drive:</b> ${esc(unsafe.map(p=>`${CHECK_NAMES[p.check]||p.check}: ${p.note}`).join("; "))}</p>`;
   if(ppl.length && !ppl.includes(mine)) h += `<p class="notice">Booked by <b>${esc(ppl.join("/"))}</b> this ${esc(SLOT_NAMES[sl].toLowerCase())}. Check with them before taking it.</p>`;
   else if(v.type==="Workboard") h += `<p class="muted small" style="margin:0 2px 10px">Workboard vehicle: book it on the Workboard as usual. The trip and mileage are recorded here.</p>`;
-  else if(!ppl.length && bookable(v, t)) h += `<p class="muted small" style="margin:0 2px 10px">Not booked this ${esc(SLOT_NAMES[sl].toLowerCase())}: taking it out books it for you (${esc(mine)}).</p>`;
+  else if(!ppl.length && bk && bookable(bk, t)) h += `<p class="muted small" style="margin:0 2px 10px">Not booked this ${esc(SLOT_NAMES[sl].toLowerCase())}: taking it out books it for you (${esc(mine)})${bk.id!==id ? ` on the ${esc(bk.name)}'s row` : ""}.</p>`;
   const projOpts = (H.projects()||[]).filter(p=>p && p.fullNo).slice(0,400).map(p=>`<option value="${esc(p.fullNo)}${p.site?` ${esc(p.site)}`:""}"></option>`).join("");
   h += `<div class="panel"><div class="grid">
     <div class="field wide"><label for="t_start">Start mileage <span class="unit">from the dashboard</span></label>
@@ -1319,16 +1570,17 @@ function saveOut(){
   if(last!==null && start<last && !confirm(`${miles(start)} is lower than the last recorded mileage (${miles(last)}). Is that right?`)) return;
   const out = tripsOut(id);
   if(out.length && !confirm(`It's already out with ${out.map(j=>j.initials||whoName(j.by)).join(", ")}. Take it out anyway? Their trip stays open until someone returns it.`)) return;
-  const jid = "j_" + H.uid(), at = nowISO(), mine = myInitials(), t = todayStr(), sl = slotNow();
+  const jid = "j_" + H.uid(), at = nowISO(), mine = myInitials(), t = todayStr(), sl = slotNow(), bk = bookFor(v, t);
   const problems = probs.map(k => ({id:"p_"+H.uid(), check:k, note:String(d.notes[k]).trim(), safe:d.safe[k]==="yes", at, by:me(), initials:mine, journeyId:jid}));
   const ref = String(d.ref||"").trim().slice(0,120);
   const trip = {itemId:id, name:v.name, reg:v.reg||"", date:t, slot:sl, by:me(), initials:mine, startAt:at, startMiles:start,
-    prevMiles:last, gap:last===null ? null : start-last, ref, checks:Object.fromEntries(CHECKS.map(([k])=>[k, d.checks[k]])), problems, status:"out"};
+    prevMiles:last, gap:last===null ? null : start-last, ref, checks:Object.fromEntries(CHECKS.map(([k])=>[k, d.checks[k]])), problems, status:"out",
+    ...(bk && bk.id!==id ? {forItem:bk.id, forName:bk.name||"", forReg:bk.reg||""} : {})};   // a replacement: the vehicle it stood in for
   writeTrip(jid, trip, true); openTrips.set(jid, {...trip, id:jid});
   writeState(id, {mileage:start, mileageAt:at, mileageBy:me(), mileageSource:"start", out:{journeyId:jid, by:me(), initials:mine, since:at, ref},
     problems:[...openProblems(id), ...problems]});
   // Not booked this half-day: book it for the driver, so the board shows it's in use.
-  if(mine && bookable(v, t) && !peopleOf(getSlot(id, t, sl)).length) writeSlots([{itemId:id, date:t, slot:sl, people:[mine], note:""}]);
+  if(mine && bk && bookable(bk, t) && !peopleOf(getSlot(bk.id, t, sl)).length) writeSlots([{itemId:bk.id, date:t, slot:sl, people:[mine], note:""}]);
   tripDraft = null;
   H.toast(problems.length ? "Taken out. The problem is shown on the vehicle." : "Taken out");
   location.hash = `#/veh/v/${id}`;
@@ -1346,7 +1598,7 @@ function renderRet(jid){
   H.bar("Return", `#/veh/v/${j.itemId}`, "veh", "Cancel");
   if(!tripDraft || tripDraft.kind!=="ret" || tripDraft.jid!==jid) tripDraft = {kind:"ret", jid, endMiles:"", note:""};
   const d = tripDraft;
-  let h = errHTML() + `<div class="panel" style="margin-bottom:10px"><b>${esc(v.name)}</b> <span class="vreg">${esc(v.reg||"")}</span>
+  let h = errHTML() + `<div class="panel" style="margin-bottom:10px"><b>${esc(v.name)}</b> <span class="vreg">${esc(v.reg||"")}</span>${j.forName ? ` <span class="vfor">(for ${esc(j.forName)})</span>` : ""}
     <div class="muted small">Taken out by ${esc(j.initials||whoName(j.by))} · ${esc(fmtWhen(j.startAt))} · start mileage ${esc(miles(j.startMiles))}${j.ref?` · ${esc(j.ref)}`:""}</div></div>`;
   if(j.by!==me()) h += `<p class="notice">You're returning this for <b>${esc(whoName(j.by))}</b>.</p>`;
   h += `<div class="panel"><div class="grid">
@@ -1374,8 +1626,9 @@ function saveRet(){
   tripDraft = null;
   H.toast("Returned");
   // The driver brought it back early: offer to free the rest of their booking.
-  const run = j.initials && j.initials===myInitials() ? bookingRun(j.itemId, j.initials) : {today:[], later:[]};
-  if(run.today.length || run.later.length){ releaseOffer = {jid:j.id, itemId:j.itemId, ini:j.initials, ...run}; render(false); return; }
+  const car = items.get(j.itemId), bk = car ? bookFor(car, todayStr()) : null, bkId = bk ? bk.id : j.itemId;
+  const run = j.initials && j.initials===myInitials() ? bookingRun(bkId, j.initials) : {today:[], later:[]};
+  if(run.today.length || run.later.length){ releaseOffer = {jid:j.id, itemId:bkId, carId:j.itemId, ini:j.initials, ...run}; render(false); return; }
   location.hash = `#/veh/v/${j.itemId}`;
 }
 // The rest of today's slots booked by this person (from now), and the following days booked by them without a break.
@@ -1414,7 +1667,7 @@ function release(which){
     const n = writeSlots(list.map(x => { const s = getSlot(x.itemId, x.date, x.slot), left = peopleOf(s).filter(p => p!==r.ini); return {...x, people:left, note:left.length ? noteOf(s) : ""}; }));
     H.toast(`Freed ${n} slot${n===1?"":"s"}`);
   }
-  releaseOffer = null; location.hash = `#/veh/v/${r.itemId}`;
+  releaseOffer = null; location.hash = `#/veh/v/${r.carId || r.itemId}`;
 }
 function fixProblem(itemId, pid){
   if(!isAdmin()) return;
@@ -1461,7 +1714,7 @@ async function exportTrips(mode, btn){
   const dt = iso => { const d = iso ? new Date(iso) : null; return d && !isNaN(d) ? d : ""; };
   const head = ["Taken out", "Vehicle", "Registration", "Driver", "Initials", "Project / reference", "Start mileage", "End mileage", "Miles",
     "Miles not recorded before this trip", "Returned", "Returned by", "Return note", ...CHECKS.map(([,l]) => `Check: ${l}`), "Check problem details"];
-  const rows = trips.map(j => [dt(j.startAt), j.name||"", j.reg||"", whoName(j.by), j.initials||"", j.ref||"", j.startMiles ?? "",
+  const rows = trips.map(j => [dt(j.startAt), (j.name||"") + (j.forName ? ` (for ${j.forName} ${j.forReg||""})`.replace(/ \)$/, ")") : ""), j.reg||"", whoName(j.by), j.initials||"", j.ref||"", j.startMiles ?? "",
     j.status==="returned" ? (j.endMiles ?? "") : "Still out", j.status==="returned" ? (j.miles ?? "") : "",
     filled(j.gap) && j.gap!==0 ? j.gap : "", dt(j.endAt), j.returnedBy ? whoName(j.returnedBy) : "", j.returnNote||"",
     ...CHECKS.map(([k]) => { const c = (j.checks||{})[k], p = (j.problems||[]).find(x => x.check===k);
@@ -1484,7 +1737,7 @@ function exportMileage(mode){
   const vs = vehicles().filter(v => v.active!==false);
   const head = ["Vehicle", "Registration", "Latest mileage", "Reading taken", "Recorded by"];
   const rows = vs.map(v => { const s = stateOf(v.id), d = s.mileageAt ? new Date(s.mileageAt) : null;
-    return [v.name||"", v.reg||"", filled(s.mileage) ? Number(s.mileage) : "Not recorded yet", d && !isNaN(d) ? d : "", s.mileageBy ? whoName(s.mileageBy) : ""]; });
+    return [(v.name||"") + (v.type==="Replacement" ? " (temporary replacement)" : ""), v.reg||"", filled(s.mileage) ? Number(s.mileage) : "Not recorded yet", d && !isNaN(d) ? d : "", s.mileageBy ? whoName(s.mileageBy) : ""]; });
   const ws = XLSX.utils.aoa_to_sheet([head, ...rows], {cellDates:true, dateNF:"dd/mm/yyyy hh:mm"});
   ws["!cols"] = [{wch:24},{wch:12},{wch:15},{wch:17},{wch:20}];
   const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, "Mileage");
@@ -1519,7 +1772,8 @@ document.addEventListener("click", e => {
       // Phone or tablet: the same panel as the day view, with AM / PM / EVE and Several days.
       const r=+td.dataset.r, c=+td.dataset.c, col = boardCols[c], d = boardDays[r];
       sel = {a:{r,c}, f:{r,c}}; paintSel();
-      if(col && d && bookable(col.v, d)) openRange(col.v.id, d, td, {tap:col.slot}); else H.toast("That slot can't be booked.");
+      if(col && d && bookable(col.v, d)) openRange(col.v.id, d, td, {tap:col.slot});
+      else if(col && d) clearOffRoad([{itemId:col.v.id, date:d, slot:col.slot}], col.v);
     }
     else if(editor && !e.target.closest("#veditor") && !e.target.closest("#vboard td.c")) closeEditor();
     return;
@@ -1537,6 +1791,10 @@ document.addEventListener("click", e => {
   else if(act==="rel-all") release("all");
   else if(act==="rel-keep") release("keep");
   else if(act==="fix-problem") fixProblem(b.dataset.item, b.dataset.pid);
+  else if(act==="per-add") addPeriod(b.dataset.item);
+  else if(act==="per-del") delPeriod(b.dataset.item, b.dataset.pid);
+  else if(act==="rep-add") addReplacement(b.dataset.item);
+  else if(act==="rep-del") delReplacement(b.dataset.item, b.dataset.rid);
   else if(act==="export-miles") exportMileage(b.dataset.mode);
   else if(act==="dm-save") saveDamage();
   else if(act==="dm-del"){ readDamage(); dmgDraft.photos.splice(+b.dataset.i, 1); render(true); }
@@ -1588,6 +1846,8 @@ document.addEventListener("input", e => {
 // Day view date picker.
 document.addEventListener("change", e => { if(e.target && (e.target.id==="dm_cam" || e.target.id==="dm_lib") && e.target.files && e.target.files.length){ addPhotos(e.target.files); } });
 document.addEventListener("input", e => { if(e.target && (e.target.id==="vr_from" || e.target.id==="vr_to")) updateRange(); });
+document.addEventListener("input", e => { if(onScreen() && e.target && e.target.dataset && e.target.dataset.pf) perForm[e.target.dataset.pf] = e.target.value; });
+document.addEventListener("change", e => { if(onScreen() && e.target && e.target.dataset && e.target.dataset.pf) perForm[e.target.dataset.pf] = e.target.value; });
 document.addEventListener("change", e => { if(e.target && (e.target.id==="vj_from" || e.target.id==="vj_to")) tripRange = {from:(document.getElementById("vj_from")||{}).value||"", to:(document.getElementById("vj_to")||{}).value||""}; });
 document.addEventListener("change", e => { if(e.target && (e.target.id==="vr_from" || e.target.id==="vr_to")){ const f = document.getElementById("vr_from"), t = document.getElementById("vr_to"); if(e.target.id==="vr_from" && f && t && t.value < f.value) t.value = f.value; updateRange(); } });
 document.addEventListener("change", e => { if(onScreen() && e.target.id==="vday_pick" && /^\d{4}-\d{2}-\d{2}$/.test(e.target.value)) location.hash = "#/veh/day/" + e.target.value; });
