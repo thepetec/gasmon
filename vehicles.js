@@ -658,7 +658,7 @@ function hintEditor(){
 }
 function edSave(clear){
   if(!editor) return;
-  if(editor.range) return rangeSave();
+  if(editor.range) return rangeSave(clear);
   const err = document.getElementById("ve_err");
   let people = [], note = "";
   if(!clear){
@@ -998,35 +998,48 @@ function saveDamageSettings(){
    holidays. Slots already booked by someone else are left alone and listed afterwards. */
 const slotsExtra = new Map();  // slots fetched for a range outside the month and fortnight already loaded
 const RANGE_MAX_DAYS = 31;
-function openRange(itemId, date, anchor){
+// Opened two ways: "Several days" on the day view (several days on), and tapping a cell on the month board on a
+// phone or tablet (opts.tap = the slot tapped; one day unless "Several days" is switched on).
+function openRange(itemId, date, anchor, opts){
+  opts = opts || {};
   closeEditor(true);
   const v = items.get(itemId); if(!v) return;
-  const mine = myInitials();
-  const el = document.createElement("div"); el.className = "veditor"; el.id = "veditor"; el.setAttribute("role","dialog"); el.setAttribute("aria-label","Book several days");
-  el.innerHTML = `<p class="vtitle">${esc(v.name)} ${esc(v.reg||"")} · several days</p>
-    <div class="rgdates"><div class="field"><label for="vr_from">From</label><input type="date" id="vr_from" value="${esc(date)}"></div>
-      <div class="field"><label for="vr_to">To</label><input type="date" id="vr_to" value="${esc(addDays(date, 1))}"></div></div>
-    <div class="field" style="margin-top:8px"><label>Each day</label><div class="seg" role="group">${SLOTS.map(s=>`<button type="button" data-vact="rng-slot" data-slot="${s}" aria-pressed="${s!=="EVE"}">${s}</button>`).join("")}</div></div>
-    <div class="field" style="margin-top:8px"><div class="seg" role="group"><button type="button" data-vact="rng-wk" aria-pressed="true">Skip weekends and bank holidays</button></div></div>
-    <div class="field" style="margin-top:8px"><label for="ve_people">Initials</label>
-      <input type="text" id="ve_people" value="${esc(mine)}" autocomplete="off" autocorrect="off" spellcheck="false" autocapitalize="characters" enterkeyhint="done"></div>
+  const mine = myInitials(), tap = opts.tap || "", several = !tap;
+  const t0 = tap ? getSlot(itemId, date, tap) : null, taken = tap && (peopleOf(t0).length || noteOf(t0));
+  // A free cell starts as a new booking for AM and PM (plus EVE if that's what was tapped);
+  // a booked cell starts as just that slot, ready to change.
+  const on = taken ? [tap] : [...new Set(["AM", "PM", ...(tap==="EVE" ? ["EVE"] : [])])];
+  const el = document.createElement("div"); el.className = "veditor"; el.id = "veditor"; el.setAttribute("role","dialog"); el.setAttribute("aria-label","Book");
+  el.innerHTML = `<p class="vtitle">${esc(v.name)} ${esc(v.reg||"")} · ${tap ? esc(dayLabel(date)) : "several days"}</p>
+    <div class="field"><label for="ve_people">Initials <span class="unit">e.g. PC, or GP/AW for two people</span></label>
+      <input type="text" id="ve_people" value="${esc(taken ? peopleOf(t0).join("/") : mine)}" autocomplete="off" autocorrect="off" spellcheck="false" autocapitalize="characters" enterkeyhint="done"></div>
     ${mine ? `<div class="chips" style="margin:6px 0 2px"><button type="button" class="chip" data-vact="ed-me">${esc(mine)}</button><button type="button" class="chip" data-vact="ed-addme">+ ${esc(mine)}</button></div>` : ""}
-    <div class="field" style="margin-top:8px"><label for="ve_note">Note <span class="unit">optional</span></label><input type="text" id="ve_note" autocomplete="off" enterkeyhint="done"></div>
+    <div class="field" style="margin-top:8px"><label>${tap ? "Slots" : "Each day"}</label><div class="seg" role="group">${SLOTS.map(s=>`<button type="button" data-vact="rng-slot" data-slot="${s}" aria-pressed="${on.includes(s)}">${s}</button>`).join("")}</div></div>
+    ${tap ? `<div class="field" style="margin-top:8px"><div class="seg" role="group"><button type="button" data-vact="rng-multi" aria-pressed="false">Several days</button></div></div>` : ""}
+    <div id="vr_more"${tap ? " hidden" : ""}>
+      <div class="rgdates" style="margin-top:8px"><div class="field"><label for="vr_from">From</label><input type="date" id="vr_from" value="${esc(date)}"></div>
+        <div class="field"><label for="vr_to">To</label><input type="date" id="vr_to" value="${esc(addDays(date, 1))}"></div></div>
+      <div class="field" style="margin-top:8px"><div class="seg" role="group"><button type="button" data-vact="rng-wk" aria-pressed="true">Skip weekends and bank holidays</button></div></div>
+    </div>
+    <div class="field" style="margin-top:8px"><label for="ve_note">Note <span class="unit">optional</span></label><input type="text" id="ve_note" value="${esc(taken ? noteOf(t0) : "")}" autocomplete="off" enterkeyhint="done"></div>
     <p class="muted small" id="vr_sum" style="margin:8px 0 0"></p><p class="warn" id="ve_err"></p><p class="muted small" id="ve_hint" style="margin:4px 0 0"></p>
-    <div class="row" style="margin-top:10px"><button type="button" class="btn primary" data-vact="rng-save">Book</button><button type="button" class="btn" data-vact="ed-cancel">Cancel</button></div>`;
+    <div class="row" style="margin-top:10px"><button type="button" class="btn primary" data-vact="rng-save">${tap ? "Save" : "Book"}</button>${tap ? `<button type="button" class="btn" data-vact="ed-clear">Clear</button>` : ""}<button type="button" class="btn" data-vact="ed-cancel">Cancel</button></div>
+    ${tap ? `<p style="margin:10px 0 0"><button type="button" class="linkbtn" data-vact="ed-history">History of the ${esc(tap)} slot</button></p><div id="ve_hist" class="small"></div>` : ""}`;
   document.body.appendChild(el);
-  editor = {range:true, itemId, anchor, targets:[]};
+  editor = {range:true, itemId, date, anchor, several, tap, single:!!tap, targets: tap ? [{itemId, date, slot:tap}] : []};
   placeEditor(); updateRange(); hintEditor();
 }
 function rangeTargets(){
   if(!editor || !editor.range) return {targets:[], days:[], err:""};
-  const v = items.get(editor.itemId), from = (document.getElementById("vr_from")||{}).value, to = (document.getElementById("vr_to")||{}).value;
+  const v = items.get(editor.itemId);
+  const from = editor.several ? (document.getElementById("vr_from")||{}).value : editor.date;
+  const to = editor.several ? (document.getElementById("vr_to")||{}).value : editor.date;
   const re = /^\d{4}-\d{2}-\d{2}$/;
   if(!re.test(from||"") || !re.test(to||"")) return {targets:[], days:[], err:"Pick the first and last day."};
   if(to < from) return {targets:[], days:[], err:"The last day is before the first."};
   const slots = SLOTS.filter(s => { const b = document.querySelector(`#veditor [data-vact="rng-slot"][data-slot="${s}"]`); return b && b.getAttribute("aria-pressed")==="true"; });
   if(!slots.length) return {targets:[], days:[], err:"Pick at least one of AM, PM or EVE."};
-  const skip = (document.querySelector('#veditor [data-vact="rng-wk"]')||{getAttribute:()=>"true"}).getAttribute("aria-pressed")==="true";
+  const skip = editor.several && (document.querySelector('#veditor [data-vact="rng-wk"]')||{getAttribute:()=>"true"}).getAttribute("aria-pressed")==="true";
   const days = [];
   for(let d = from, n = 0; d <= to; d = addDays(d, 1), n++){
     if(n >= RANGE_MAX_DAYS) return {targets:[], days:[], err:`That's more than ${RANGE_MAX_DAYS} days. Book a month at a time.`};
@@ -1037,10 +1050,12 @@ function rangeTargets(){
 }
 function updateRange(){
   const sum = document.getElementById("vr_sum"), err = document.getElementById("ve_err"); if(!sum) return;
+  const more = document.getElementById("vr_more"); if(more) more.hidden = !editor.several;
   const r = rangeTargets(); if(err) err.textContent = "";
   if(r.err){ sum.textContent = r.err; return; }
   const first = r.days[0], last = r.days[r.days.length-1];
-  sum.textContent = `${r.targets.length} slot${r.targets.length===1?"":"s"}: ${r.days.length} day${r.days.length===1?"":"s"} from ${dayLabel(first)}${last!==first ? ` to ${dayLabel(last)}` : ""} (${r.slots.join(", ")}).`;
+  sum.textContent = r.days.length===1 && !editor.several ? `${r.slots.join(", ")} on ${dayLabel(first)}.`
+    : `${r.targets.length} slot${r.targets.length===1?"":"s"}: ${r.days.length} day${r.days.length===1?"":"s"} from ${dayLabel(first)}${last!==first ? ` to ${dayLabel(last)}` : ""} (${r.slots.join(", ")}).`;
 }
 // Load the bookings for the range first, so nobody's booking is overwritten unseen.
 function fetchSlots(from, to){
@@ -1052,27 +1067,36 @@ function fetchSlots(from, to){
     setTimeout(() => finish(false), 8000);
   });
 }
-async function rangeSave(){
+// Save (or Clear). Other people's bookings in the chosen slots are left alone and listed afterwards, except the
+// cell that was tapped: that's the one being looked at, so it can be changed (or cleared).
+async function rangeSave(clear){
   if(!editor || !editor.range || editor.busy) return;
   const err = document.getElementById("ve_err"), fail = m => { if(err) err.textContent = m; };
-  const p = parsePeople(document.getElementById("ve_people").value);
-  if(p.bad.length) return fail("Use initials only (letters), e.g. PC or GP/AW.");
-  if(!p.people.length) return fail("Enter the initials to book.");
+  let p = {people:[], bad:[]}, note = "";
+  if(!clear){
+    p = parsePeople(document.getElementById("ve_people").value);
+    if(p.bad.length) return fail("Use initials only (letters), e.g. PC or GP/AW.");
+    if(!p.people.length) return fail(editor.tap ? "Enter the initials to book, or use Clear." : "Enter the initials to book.");
+    note = String(document.getElementById("ve_note").value||"").trim().slice(0, 60);
+  }
   const r = rangeTargets(); if(r.err) return fail(r.err);
-  const note = String(document.getElementById("ve_note").value||"").trim().slice(0, 60);
-  editor.busy = true; fail(""); const btn = document.querySelector('#veditor [data-vact="rng-save"]'); if(btn){ btn.disabled = true; btn.textContent = "Checking…"; }
+  editor.busy = true; fail(""); const btn = document.querySelector('#veditor [data-vact="rng-save"]'), label = btn ? btn.textContent : "";
+  if(btn){ btn.disabled = true; btn.textContent = "Checking…"; }
   slotsExtra.clear();
   const okFetch = await fetchSlots(r.days[0], r.days[r.days.length-1]);
   if(!editor){ slotsExtra.clear(); return; }
-  if(!okFetch){ editor.busy = false; if(btn){ btn.disabled = false; btn.textContent = "Book"; } return fail("Couldn't check the existing bookings for those days. Try again with signal."); }
-  const mine = myInitials(), skipped = [], todo = [];
+  if(!okFetch){ editor.busy = false; if(btn){ btn.disabled = false; btn.textContent = label; } return fail("Couldn't check the existing bookings for those days. Try again with signal."); }
+  const mine = myInitials(), tapId = editor.tap ? slotId(editor.itemId, editor.date, editor.tap) : "", skipped = [], todo = [];
   for(const x of r.targets){
-    const others = peopleOf(getSlot(x.itemId, x.date, x.slot)).filter(q => q!==mine && !p.people.includes(q));
-    if(others.length) skipped.push(`${dayLabel(x.date)} ${x.slot} (${others.join("/")})`); else todo.push({...x, people:p.people, note});
+    const cur = getSlot(x.itemId, x.date, x.slot);
+    if(clear && !peopleOf(cur).length && !noteOf(cur)) continue;
+    const others = peopleOf(cur).filter(q => q!==mine && !p.people.includes(q));
+    if(others.length && slotId(x.itemId, x.date, x.slot)!==tapId) skipped.push(`${dayLabel(x.date)} ${x.slot} (${others.join("/")})`);
+    else todo.push({...x, people:p.people, note});
   }
   const n = writeSlots(todo);
   slotsExtra.clear(); closeEditor();
-  H.toast(`Booked ${n} slot${n===1?"":"s"}` + (skipped.length ? `. Already booked by someone else, so left alone: ${skipped.join(", ")}` : ""), skipped.length ? 9000 : 3000);
+  H.toast(`${clear ? "Cleared" : "Booked"} ${n} slot${n===1?"":"s"}` + (skipped.length ? `. Booked by someone else, so left alone: ${skipped.join(", ")}` : ""), skipped.length ? 9000 : 3000);
 }
 
 /* Bank holidays from gov.uk, kept for a week on this device. The built-in list covers until then. */
@@ -1491,7 +1515,12 @@ document.addEventListener("click", e => {
   if(!b){
     // Board: on a phone or tablet, tapping a cell opens it straight away.
     const td = e.target.closest("#vboard td.c");
-    if(td && lastPointer!=="mouse" && !editor){ const r=+td.dataset.r, c=+td.dataset.c; sel = {a:{r,c}, f:{r,c}}; paintSel(); openEditor(selTargets(), td); }
+    if(td && lastPointer!=="mouse" && !editor){
+      // Phone or tablet: the same panel as the day view, with AM / PM / EVE and Several days.
+      const r=+td.dataset.r, c=+td.dataset.c, col = boardCols[c], d = boardDays[r];
+      sel = {a:{r,c}, f:{r,c}}; paintSel();
+      if(col && d && bookable(col.v, d)) openRange(col.v.id, d, td, {tap:col.slot}); else H.toast("That slot can't be booked.");
+    }
     else if(editor && !e.target.closest("#veditor") && !e.target.closest("#vboard td.c")) closeEditor();
     return;
   }
@@ -1519,6 +1548,7 @@ document.addEventListener("click", e => {
   else if(act==="dm-mail"){ /* the link opens the email app */ }
   else if(act==="export-trips") exportTrips(b.dataset.mode, b);
   else if(act==="day-range"){ const d = screen[1] && /^\d{4}-/.test(screen[1]) ? screen[1] : todayStr(); openRange(b.dataset.item, d, b); }
+  else if(act==="rng-multi"){ const on = b.getAttribute("aria-pressed")!=="true"; b.setAttribute("aria-pressed", String(on)); editor.several = on; updateRange(); }
   else if(act==="rng-slot" || act==="rng-wk"){ b.setAttribute("aria-pressed", String(b.getAttribute("aria-pressed")!=="true")); updateRange(); }
   else if(act==="rng-save") rangeSave();
   else if(act==="ed-save") edSave(false);
