@@ -218,8 +218,8 @@ function statusOf(it){
     const c = coveringOn(it, t); if(c) return {label:"Standing in", cls:"ok-p", rank:0, faded:false};
     return coverList(it).some(x => x.from > t) ? {label:"Not yet", cls:"mute-p", rank:2, faded:true} : {label:"Not replacing", cls:"mute-p", rank:3, faded:true};
   }
-  if(offRoadOn(it, t)) return {label:"Off road", cls:"mute-p", rank:2, faded:true};
   if(repOn(it, t)) return {label:"Replaced", cls:"mute-p", rank:2, faded:true};
+  if(offRoadOn(it, t)) return {label:"Off road", cls:"mute-p", rank:2, faded:true};
   return {label:"Available", cls:"ok-p", rank:it.lastResort ? 1 : 0, faded:false};
 }
 function dueFlag(label, date){
@@ -431,14 +431,17 @@ async function checkPeriodBookings(it, p){
   periodNotice = {itemId:it.id, html:`<p class="notice small">Checking bookings ${esc(spanText(p.from, p.to))}…</p>`}; render(true);
   slotsExtra.clear();
   const ok = await fetchSlots(p.from, p.to);
-  const found = ok ? [...slotsExtra.values()].filter(x => x.itemId===it.id && x.date>=p.from && x.date<=p.to && peopleOf(x).length)
+  const cur = items.get(it.id) || it, covered = d => !!repOn(cur, d);
+  const all = ok ? [...slotsExtra.values()].filter(x => x.itemId===it.id && x.date>=p.from && x.date<=p.to && peopleOf(x).length) : [];
+  const nRep = all.filter(x => covered(x.date)).length;
+  const found = ok ? all.filter(x => !covered(x.date))
     .sort((a,b) => a.date.localeCompare(b.date) || SLOTS.indexOf(a.slot)-SLOTS.indexOf(b.slot)) : [];
   slotsExtra.clear();
   const byDay = new Map(); found.forEach(x => { const k = x.date; if(!byDay.has(k)) byDay.set(k, []); byDay.get(k).push(`${x.slot} ${peopleOf(x).join("/")}`); });
   const people = [...new Set(found.flatMap(peopleOf))];
   periodNotice = {itemId:it.id, html: !ok ? `<p class="notice err-notice small">Couldn't check the bookings in that period (no signal?). Look at the month board for red-outlined cells.</p>`
-    : !found.length ? `<p class="notice small">Nobody is booked on the ${esc(it.name)} ${esc(spanText(p.from, p.to))}.</p>`
-    : `<div class="notice err-notice small"><p style="margin:0 0 4px"><b>Already booked ${esc(spanText(p.from, p.to))}:</b> tell ${esc(people.join(", "))} to book another vehicle. Their bookings stay on the board with a red outline until they're cleared.</p>
+    : !found.length ? `<p class="notice small">Nobody is booked on the ${esc(it.name)} ${esc(spanText(p.from, p.to))}${nRep ? ` apart from ${nRep} slot${nRep===1?"":"s"} on days a replacement stands in (they use the replacement)` : ""}.</p>`
+    : `<div class="notice err-notice small"><p style="margin:0 0 4px"><b>Already booked ${esc(spanText(p.from, p.to))}:</b> tell ${esc(people.join(", "))} to book another vehicle. Their bookings stay on the board with a red outline until they're cleared.${nRep ? ` (${nRep} more slot${nRep===1?"":"s"} on days a replacement stands in are fine: they use the replacement.)` : ""}</p>
       <ul style="margin:0;padding-left:18px">${[...byDay.entries()].map(([d, l]) => `<li>${esc(dayLabel(d))}: ${esc(l.join(", "))}</li>`).join("")}</ul></div>`};
   refresh();
 }
@@ -630,7 +633,7 @@ function knownInitials(){ return new Set([...staff.values()].filter(p=>!p.left &
 // an off-road period can't. Replacements aren't booked themselves: they use the bookings of the vehicle they stand in for.
 function bookable(v, date){
   if(!v || v.active===false || v.type==="Workboard" || v.type==="Replacement" || v.offRoad) return false;
-  if(offRoadOn(v, date)) return false;
+  if(offRoadOn(v, date) && !repOn(v, date)) return false;   // a replacement standing in keeps the day bookable (4.6)
   if(filled(v.availableUntil) && date > v.availableUntil) return false;
   return true;
 }
@@ -696,8 +699,8 @@ function myBookingsHTML(){
     const r = repOn(v, date), car = r && r.car ? r.car : v, off = !bookable(v, date) && v.type!=="Workboard";
     if(off) clashes++;
     const canTake = !off && date===todayStr() && car.active!==false && !tripsOut(car.id).length && !myTrips().some(j=>j.itemId===car.id);
-    return `<div class="item${off?" vclash":""}" style="min-height:52px"><a class="main" href="#/veh/day/${date}" style="text-decoration:none;color:inherit"><div class="title">${esc(date===todayStr() ? "Today" : dayLabel(date))} · ${esc(sl.join(", "))}</div><div class="sub">${carTitleHTML(v, date)}</div>
-      ${off ? `<div class="sub vwarn">${esc(whyNot(v, date))}. Book another vehicle.</div>` : ""}</a>
+    return `<div class="item${off?" vclash":r && r.car?" vrepbk":""}" style="min-height:52px"><a class="main" href="#/veh/day/${date}" style="text-decoration:none;color:inherit"><div class="title">${esc(date===todayStr() ? "Today" : dayLabel(date))} · ${esc(sl.join(", "))}</div><div class="sub">${carTitleHTML(v, date)}</div>
+      ${off ? `<div class="sub vwarn">${esc(whyNot(v, date))}. Book another vehicle.</div>` : r && r.car ? `<div class="sub vamb">${esc(v.name)} is off the road: you'll have the ${esc(r.car.name)} ${esc(r.car.reg||"")}.</div>` : ""}</a>
       ${canTake ? `<a class="btn hv small-btn" href="#/veh/out/${esc(car.id)}">Take out</a>` : `<span class="chev">›</span>`}</div>`;
   }).join("");
   return `<h2>Your bookings (${esc(mine)}), next two weeks</h2>${clashes ? `<p class="notice err-notice small">${clashes===1 ? "One of your bookings is" : `${clashes} of your bookings are`} on a vehicle that's now off road. Book another vehicle for ${clashes===1 ? "it" : "them"}.</p>` : ""}<div class="list">${list}</div>`;
@@ -746,8 +749,8 @@ function renderBoard(ym){
     const cells = boardCols.map(({v, slot}, c) => {
       const s = getSlot(v.id, d, slot), p = peopleOf(s), n = noteOf(s);
       const ok = bookable(v, d), wb = v.type==="Workboard", rp = ok ? repOn(v, d) : null;
-      const k = ["c", slot==="AM"?"v0":"", wb?"wbc":(!ok?"off":""), !ok && !wb && p.length?"clash":"", rp?"rep":"", mine && p.includes(mine)?"mine":""].filter(Boolean).join(" ");
-      const tip = ok ? [p.join("/"), n, rp && rp.car ? `${rp.car.name} ${rp.car.reg||""} stands in` : ""].filter(Boolean).join(" · ")
+      const k = ["c", slot==="AM"?"v0":"", wb?"wbc":(!ok?"off":""), !ok && !wb && p.length?"clash":"", rp?"rep":"", rp && p.length?"repbk":"", mine && p.includes(mine)?"mine":""].filter(Boolean).join(" ");
+      const tip = ok ? [p.join("/"), n, rp && rp.car ? (p.length ? `Uses the replacement: ${rp.car.name} ${rp.car.reg||""}` : `${rp.car.name} ${rp.car.reg||""} stands in`) : ""].filter(Boolean).join(" · ")
         : [p.join("/"), whyNot(v, d), p.length && !wb ? "Booked: needs another vehicle" : ""].filter(Boolean).join(" · ");
       return `<td class="${k}" data-r="${r}" data-c="${c}"${tip?` title="${esc(tip)}"`:""}>${esc(p.join("/"))}${n?`<span class="n">${esc(n)}</span>`:""}</td>`;
     }).join("");
@@ -755,7 +758,7 @@ function renderBoard(ym){
   }).join("");
   h += `<div class="vwrap" id="vwrap"><table class="vboard" id="vboard"><thead>${head1}${head2}</thead><tbody>${body}</tbody></table></div>
     <p class="muted small" style="margin-top:8px">Your bookings are highlighted. Weekends and bank holidays are shaded. Hover over a day to see the bank holiday's name.
-      Hatched cells can't be booked (off road); a red outline is a booking that needs another vehicle. Dotted cells: a replacement stands in that day (the vehicle's page says which).</p>`;
+      Hatched cells can't be booked (off road); a red outline is a booking that needs another vehicle. Dotted cells: a replacement stands in that day (the vehicle's page says which); an amber outline is a booking that will use the replacement.</p>`;
   const keep = document.getElementById("vwrap"), sx = keep ? keep.scrollLeft : 0, sy = keep ? keep.scrollTop : null;
   app.innerHTML = h;
   // The second header row sticks just under the first.
@@ -807,7 +810,7 @@ function renderDay(d){
   const pool = vs.filter(v => bookable(v, d)), other = vs.filter(v => !bookable(v, d));
   h += `<div class="list vday">${pool.map(v => {
     const sl = SLOTS.map(s => { const x = getSlot(v.id, d, s), p = peopleOf(x), n = noteOf(x);
-      return `<button type="button" class="vslot${mine && p.includes(mine)?" mine":""}${p.length||n?" taken":""}" data-vact="day-slot" data-item="${esc(v.id)}" data-slot="${s}" aria-label="${esc(v.name)} ${SLOT_NAMES[s]}: ${esc(p.join(", ")||"free")}">
+      return `<button type="button" class="vslot${mine && p.includes(mine)?" mine":""}${p.length||n?" taken":""}${p.length && repOn(v, d)?" repbk":""}" data-vact="day-slot" data-item="${esc(v.id)}" data-slot="${s}" aria-label="${esc(v.name)} ${SLOT_NAMES[s]}: ${esc(p.join(", ")||"free")}">
         <small>${s}</small><span>${esc(p.join("/")) || "–"}</span>${n?`<em>${esc(n)}</em>`:""}</button>`; }).join("");
     const sub = subLine(v);
     return `<div class="panel"><div><b>${carTitleHTML(v, d)}</b>${sub?`<div class="sub muted small">${sub}</div>`:""}</div>
@@ -1415,7 +1418,14 @@ table.vboard{border-collapse:separate;border-spacing:0;font-size:13px;user-selec
 .vwarn{color:var(--warn-text,#b3261e)}
 .item.vclash{border-color:var(--warn)}
 .vboard td.c.clash{box-shadow:inset 0 0 0 2px var(--warn);color:var(--warn-text,#b3261e);cursor:pointer}
-.vboard td.c.rep{background-image:radial-gradient(color-mix(in srgb,var(--hv) 55%,transparent) 1px,transparent 1.3px);background-size:6px 6px}
+.vboard td.c.repbk{box-shadow:inset 0 0 0 2px #E0A800}
+.vslot.repbk{border-color:#E0A800}
+.item.vrepbk{border-color:#E0A800}
+.vamb{color:#9A6F00;font-weight:600}
+:root[data-theme="dark"] .vamb{color:#F2C14E}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]) .vamb{color:#F2C14E}}
+.vboard td.c.sel.repbk,.vboard td.c.sel.clash{box-shadow:inset 0 0 0 2px var(--hv)}
+.vboard tr td.c.rep{background-image:radial-gradient(color-mix(in srgb,var(--hv) 55%,transparent) 1px,transparent 1.3px);background-size:6px 6px}
 .vboard th.vh .vfor{display:block;font-size:11.5px}
 `;
 
