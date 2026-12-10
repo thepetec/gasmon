@@ -32,7 +32,8 @@ let adminList = [], adminsKnown = false;
 const TEAMS = ["SI", "Eco", "Admin"];
 const TYPES = ["Pool", "Workboard", "Replacement"];   // Replacement: a temporary vehicle standing in for another (4.6)
 const DUE_SOON_DAYS = 30;
-const SERVICE_SOON_MILES = 500;  // "Service due" shows this many miles before the service mileage
+const SERVICE_SOON_MILES = 500;
+const LEASE_WARN_MILES = 5000;   // lease vehicles: a notice shows this many miles before the lease mileage limit (4.6.1)  // "Service due" shows this many miles before the service mileage
 
 // The fleet as on the Vehicle Board (December 2026), plus the Workboard vehicles. Offered to admins once,
 // when no vehicles have been set up. Mileage, MOT and service are left blank: mileage is set by the first
@@ -238,9 +239,16 @@ function serviceFlag(it){
   if(left!==null && left<=SERVICE_SOON_MILES) bits.push(`in ${esc(miles(left))} miles`);
   return bits.length ? `<span class="pill soon-p">Service ${bits.join(" or ")}</span>` : "";
 }
+// Lease mileage limit (4.6.1): optional per vehicle.
+function leaseLeft(it){ const lim = filled(it.leaseMiles) ? Number(it.leaseMiles) : null, last = lastMiles(it.id); return lim!==null && last!==null ? lim - last : null; }
+function leaseFlag(it){
+  const left = leaseLeft(it); if(left===null) return "";
+  if(left <= 0) return `<span class="pill warn-p">Over lease limit by ${esc(miles(-left))} miles</span>`;
+  return left <= LEASE_WARN_MILES ? `<span class="pill soon-p">Lease limit: ${esc(miles(left))} miles left</span>` : "";
+}
 function flagsHTML(it){
   const st = statusOf(it); if(st.rank===3) return "";
-  const f = [damagePills(it.id), problemPills(it.id), tripsOut(it.id).length>1 ? `<span class="pill warn-p">Out twice: check</span>` : "", dueFlag("MOT", it.motDue), serviceFlag(it)];
+  const f = [damagePills(it.id), problemPills(it.id), tripsOut(it.id).length>1 ? `<span class="pill warn-p">Out twice: check</span>` : "", dueFlag("MOT", it.motDue), serviceFlag(it), leaseFlag(it)];
   if(it.lastResort) f.push(`<span class="pill mute-p">Last resort</span>`);
   return f.filter(Boolean).join(" ");
 }
@@ -360,6 +368,7 @@ function renderItem(id){
     ${row("Mileage", lastMiles(id)!==null ? `${esc(miles(lastMiles(id)))} <span class="muted small" style="font-weight:500">${esc(fmtWhen(stateOf(id).mileageAt))}</span>` : `<span class="muted" style="font-weight:500">Set by its first trip in the app</span>`)}
     ${row("MOT due", filled(it.motDue) ? esc(fmtDay(it.motDue)) : none)}
     ${row("Service due", [filled(it.serviceDue)?esc(fmtDay(it.serviceDue)):"", filled(it.serviceDueMiles)?esc(Number(it.serviceDueMiles).toLocaleString("en-GB"))+" miles"+(serviceLeft(it)!==null ? ` <span class="muted small" style="font-weight:500">(${serviceLeft(it)>0 ? `${esc(miles(serviceLeft(it)))} to go` : `${esc(miles(-serviceLeft(it)))} over`})</span>` : ""):""].filter(Boolean).join(" or ") || none)}
+    ${filled(it.leaseMiles) ? row("Lease limit", esc(miles(Number(it.leaseMiles)))+" miles"+(leaseLeft(it)!==null ? ` <span class="muted small" style="font-weight:500">(${leaseLeft(it)>0 ? `${esc(miles(leaseLeft(it)))} to go` : `${esc(miles(-leaseLeft(it)))} over`})</span>` : "")) : ""}
   </dl></div>`;
   h += tripBlockHTML(it) + periodsHTML(it);
   h += isAdmin() ? `<div style="margin-top:18px"><a class="btn block" href="#/veh/v/${esc(id)}/edit">Edit vehicle (admin)</a></div>`
@@ -496,8 +505,8 @@ function delReplacement(id, rid){
 }
 
 /* Add / edit form. Kept in "draft" until Save, so a sync update can't wipe it. */
-function blankDraft(){ return {type:"Pool", name:"", reg:"", notes:"", priorityFor:"", lastResort:false, availableUntil:"", motDue:"", serviceDue:"", serviceDueMiles:"", active:true, offRoad:false, offRoadNote:"", correctMiles:""}; }
-function draftFrom(it){ const d = blankDraft(); for(const k of Object.keys(d)) if(it[k]!==undefined && it[k]!==null) d[k] = it[k]; d.serviceDueMiles = filled(it.serviceDueMiles) ? String(it.serviceDueMiles) : ""; d.correctMiles = ""; return d; }
+function blankDraft(){ return {type:"Pool", name:"", reg:"", notes:"", priorityFor:"", lastResort:false, availableUntil:"", motDue:"", serviceDue:"", serviceDueMiles:"", leaseMiles:"", active:true, offRoad:false, offRoadNote:"", correctMiles:""}; }
+function draftFrom(it){ const d = blankDraft(); for(const k of Object.keys(d)) if(it[k]!==undefined && it[k]!==null) d[k] = it[k]; d.serviceDueMiles = filled(it.serviceDueMiles) ? String(it.serviceDueMiles) : ""; d.leaseMiles = filled(it.leaseMiles) ? String(it.leaseMiles) : ""; d.correctMiles = ""; return d; }
 function segHTML(key, opts, val){
   return `<div class="seg" role="group" data-vseg="${key}">${opts.map(([v,l])=>`<button type="button" data-val="${esc(v)}" aria-pressed="${String(v)===String(val)}">${esc(l)}</button>`).join("")}</div>`;
 }
@@ -523,6 +532,8 @@ function renderEdit(id){
     ${date("motDue","MOT due")}
     ${date("serviceDue","Service due")}
     <div class="field wide"><label for="v_serviceDueMiles">Service due at <span class="unit">miles, optional</span></label><input type="text" id="v_serviceDueMiles" data-vk="serviceDueMiles" inputmode="numeric" value="${esc(d.serviceDueMiles)}" autocomplete="off"></div>
+    <div class="field wide"><label for="v_leaseMiles">Lease mileage limit <span class="unit">miles, lease vehicles only, e.g. 80000</span></label><input type="text" id="v_leaseMiles" data-vk="leaseMiles" inputmode="numeric" value="${esc(d.leaseMiles)}" autocomplete="off">
+      <p class="muted small" style="margin:4px 0 0">A notice shows on the vehicle when it's within ${esc(miles(LEASE_WARN_MILES))} miles of the limit.</p></div>
     <div class="field wide"><label>Bookable</label>${segHTML("offRoad", [[false,"Yes"],[true,"No, off road for now"]], d.offRoad)}
       <p class="muted small" style="margin:4px 0 0">Off road vehicles are greyed out like Workboard vehicles and can't be booked. Existing bookings stay on the board.
       For set dates (e.g. a service next week), use "Add an off-road period" on the vehicle page instead.</p></div>
@@ -539,11 +550,11 @@ function readDraft(){
   return draft;
 }
 function cleanDraft(d){
-  const miles = String(d.serviceDueMiles||"").replace(/[,\s]/g,"");
+  const miles = String(d.serviceDueMiles||"").replace(/[,\s]/g,""), lease = String(d.leaseMiles||"").replace(/[,\s]/g,"");
   return {kind:"vehicle", type:TYPES.includes(d.type)?d.type:"Pool", name:String(d.name||"").trim(), reg:normReg(d.reg),
     notes:String(d.notes||"").trim(), priorityFor:String(d.priorityFor||"").trim().toUpperCase(), lastResort:!!d.lastResort,
     availableUntil:d.availableUntil||"", motDue:d.motDue||"", serviceDue:d.serviceDue||"",
-    serviceDueMiles: /^\d+$/.test(miles) ? Number(miles) : null, active:d.active!==false,
+    serviceDueMiles: /^\d+$/.test(miles) ? Number(miles) : null, leaseMiles: /^\d+$/.test(lease) ? Number(lease) : null, active:d.active!==false,
     offRoad:!!d.offRoad, offRoadNote:String(d.offRoadNote||"").trim().slice(0,120)};
 }
 function saveDraft(){
@@ -553,6 +564,7 @@ function saveDraft(){
   if(!v.name) return fail("Give the vehicle a name, e.g. Kia Sportage.");
   if(!v.reg) return fail("Enter the registration.");
   if(filled(draft.serviceDueMiles) && v.serviceDueMiles===null) return fail("Service miles should be a whole number, e.g. 60000.");
+  if(filled(draft.leaseMiles) && v.leaseMiles===null) return fail("The lease limit should be a whole number of miles, e.g. 80000.");
   const compact = r => normReg(r).replace(/[^A-Z0-9]/g,"");
   const clash = [...items.values()].find(x => x.id!==id && compact(x.reg)===compact(v.reg));
   if(clash) return fail(`${clash.name} already has the registration ${v.reg}.`);
@@ -567,7 +579,7 @@ function saveDraft(){
     writeState(it.id, {mileage:cm, mileageAt:nowISO(), mileageBy:me(), mileageSource:"correction"});
   }
   const changes = {};
-  for(const [k,val] of Object.entries(v)){ const old = it[k] ?? (typeof val==="boolean" ? (k==="active") : (k==="serviceDueMiles" ? null : "")); if(old!==val) changes[k] = val; }
+  for(const [k,val] of Object.entries(v)){ const old = it[k] ?? (typeof val==="boolean" ? (k==="active") : (k==="serviceDueMiles" || k==="leaseMiles" ? null : "")); if(old!==val) changes[k] = val; }
   draft = null;
   if(Object.keys(changes).length){ writeItem(it.id, changes, false); H.toast("Saved"); }
   location.hash = `#/veh/v/${it.id}`;
@@ -1745,11 +1757,11 @@ async function exportTrips(mode, btn){
 function exportMileage(mode){
   if(!window.XLSX){ H.toast("Spreadsheet export isn't loaded. Open the app once with signal."); return; }
   const vs = vehicles().filter(v => v.active!==false);
-  const head = ["Vehicle", "Registration", "Latest mileage", "Reading taken", "Recorded by"];
+  const head = ["Vehicle", "Registration", "Latest mileage", "Reading taken", "Recorded by", "Lease limit", "Miles left on lease"];
   const rows = vs.map(v => { const s = stateOf(v.id), d = s.mileageAt ? new Date(s.mileageAt) : null;
-    return [(v.name||"") + (v.type==="Replacement" ? " (temporary replacement)" : ""), v.reg||"", filled(s.mileage) ? Number(s.mileage) : "Not recorded yet", d && !isNaN(d) ? d : "", s.mileageBy ? whoName(s.mileageBy) : ""]; });
+    return [(v.name||"") + (v.type==="Replacement" ? " (temporary replacement)" : ""), v.reg||"", filled(s.mileage) ? Number(s.mileage) : "Not recorded yet", d && !isNaN(d) ? d : "", s.mileageBy ? whoName(s.mileageBy) : "", filled(v.leaseMiles) ? Number(v.leaseMiles) : "", leaseLeft(v)!==null ? leaseLeft(v) : ""]; });
   const ws = XLSX.utils.aoa_to_sheet([head, ...rows], {cellDates:true, dateNF:"dd/mm/yyyy hh:mm"});
-  ws["!cols"] = [{wch:24},{wch:12},{wch:15},{wch:17},{wch:20}];
+  ws["!cols"] = [{wch:24},{wch:12},{wch:15},{wch:17},{wch:20},{wch:12},{wch:18}];
   const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, "Mileage");
   const out = XLSX.write(wb, {bookType:"xlsx", type:"array", cellDates:true});
   const name = `vehicle-mileage_${todayStr()}.xlsx`;
