@@ -288,6 +288,7 @@ function route(parts){
   if(screen.join("/") !== (parts||[]).join("/")){ draft = null; sel = null; tripDraft = null; if(releaseOffer && !(parts[0]==="ret" && parts[1]===releaseOffer.jid)) releaseOffer = null; }
   if(!(parts && parts[0]==="v" && parts[1] && !parts[2])){ stopItemTrips(); stopItemDamage(); }
   if(!(parts && parts[0]==="v" && periodNotice && parts[1]===periodNotice.itemId)) periodNotice = null;
+  if(!(parts && parts[0]==="v" && damagePrompt && parts[1]===damagePrompt.itemId && !parts[2])) damagePrompt = null;
   if(screen.join("/") !== (parts||[]).join("/")) for(const k in perForm) delete perForm[k];
   if(!(parts && parts[0]==="damage" && parts[1] && parts[1]!=="new")) stopReport();
   if(!(parts && parts[0]==="damage" && parts[1]===justReported)) justReported = "";
@@ -345,10 +346,25 @@ function renderHome(){
   }
   // Admin section: vehicles, staff, damage email addresses, and the mileage and journey exports.
   if(isAdmin()) h += `<h2>Admin</h2><div class="row"><a class="btn" href="#/veh/new">Add a vehicle</a><a class="btn" href="#/veh/staff">Staff and initials</a></div>`
-    + adminsHTML() + damageSettingsHTML() + (vs.length ? mileageHTML() : "");
+    + damageSettingsHTML() + (vs.length ? mileageHTML() : "") + adminsHTML();
   app.innerHTML = h;
 }
 
+// After a take-out with a check marked Problem: ask the driver to send a damage report (4.6.2).
+function damagePromptHTML(it){
+  if(!damagePrompt || damagePrompt.itemId!==it.id) return "";
+  const ps = damagePrompt.problems || []; if(!ps.length) return "";
+  const n = ps.map(p => CHECK_NAMES[p.check]||p.check), names = n.length>1 ? n.slice(0,-1).join(", ") + " and " + n[n.length-1] : n[0];
+  return `<div class="notice err-notice" style="margin-bottom:12px"><p style="margin:0 0 6px"><b>You marked ${esc(names)} as a problem.</b> If it may need attention or repair, please send a damage report with photos, so it gets seen to and others know before they take the vehicle.</p>
+    <div class="row"><button class="btn primary small-btn" data-vact="dm-from-problems" data-item="${esc(it.id)}">Report damage</button><button class="btn small-btn" data-vact="dm-prompt-no">Not now</button></div></div>`;
+}
+// Start a damage report filled in from check problems (what and whether it's safe).
+function damageFromProblems(itemId, ps){
+  if(!ps || !ps.length) return;
+  dmgDraft = {itemId, desc:ps.map(p => `${CHECK_NAMES[p.check]||p.check}: ${p.note||""}`.trim()).join("\n"), safe:ps.some(p => p.safe===false) ? "no" : "yes", photos:[], busy:false};
+  damagePrompt = null;
+  location.hash = `#/veh/damage/new/${itemId}`;
+}
 function renderItem(id){
   const it = items.get(id);
   if(!it){ H.bar("Vehicle", "#/veh", "veh"); document.getElementById("app").innerHTML = errHTML() + (loaded.items ? `<div class="panel empty"><p class="muted">This vehicle isn't on the list.</p></div>` : waitHTML()); return; }
@@ -356,7 +372,7 @@ function renderItem(id){
   const st = todayStatus(it), fl = flagsHTML(it);
   const row = (k, v) => `<dt>${k}</dt><dd>${v}</dd>`;
   const none = `<span class="muted" style="font-weight:500">Not set</span>`;
-  let h = errHTML() + `<div class="panel summary"><p style="margin:0 0 10px"><span class="pill ${st.cls}">${esc(st.label)}</span> ${fl}</p><dl>
+  let h = errHTML() + damagePromptHTML(it) + `<div class="panel summary"><p style="margin:0 0 10px"><span class="pill ${st.cls}">${esc(st.label)}</span> ${fl}</p><dl>
     ${row("Registration", esc(it.reg)||none)}
     ${row("Type", esc(it.type||"Pool") + (it.type==="Workboard" ? ` <span class="muted small" style="font-weight:500">(booked on the Workboard)</span>` : ""))}
     ${row("In use", it.active===false ? "No" : "Yes")}
@@ -380,6 +396,7 @@ function renderItem(id){
    them here (saved straight away, not through the edit form). */
 const perForm = {};            // what's typed in the add forms, kept across redraws
 let periodNotice = null;       // {itemId, html}: bookings found in a newly added off-road period
+let damagePrompt = null;       // {itemId, problems}: after a take-out with check problems, offer a damage report (4.6.2)
 function pf(k, dflt){ return perForm[k]!==undefined ? perForm[k] : (dflt||""); }
 function periodsHTML(it){
   const t = todayStr(), adm = isAdmin(), active = it.active!==false;
@@ -623,6 +640,22 @@ function renderStaff(){
 // On a phone, the day view is easier: one day, one card per vehicle, tap a slot to book it.
 const slotId = (itemId, date, slot) => `${itemId}_${date}_${slot}`;
 function getSlot(itemId, date, slot){ const id = slotId(itemId, date, slot); return slotsMonth.get(id) || slotsSoon.get(id) || slotsExtra.get(id) || null; }
+// Someone booked on more than one vehicle at the same time (same day and slot), 4.6.2.
+// Index of date|slot|initials -> vehicle ids, from every booking loaded (month board, next two weeks, extra).
+function dblIndex(){
+  const idx = new Map(), seen = new Set();
+  for(const m of [slotsMonth, slotsSoon, slotsExtra]) for(const [id, x] of m){
+    if(seen.has(id)) continue; seen.add(id);
+    const v = items.get(x.itemId); if(!v || v.type==="Workboard" || v.active===false) continue;
+    for(const ini of peopleOf(x)){ const k = `${x.date}|${x.slot}|${String(ini).toUpperCase()}`; if(!idx.has(k)) idx.set(k, []); if(!idx.get(k).includes(x.itemId)) idx.get(k).push(x.itemId); }
+  }
+  return idx;
+}
+// [{ini, others:[vehicle]}] for people in this slot who are also booked on another vehicle at the same time.
+function dblIn(idx, itemId, date, slot){
+  return peopleOf(getSlot(itemId, date, slot)).map(ini => ({ini, others:(idx.get(`${date}|${slot}|${String(ini).toUpperCase()}`)||[]).filter(i => i!==itemId).map(i => items.get(i)).filter(Boolean)})).filter(x => x.others.length);
+}
+function dblText(list){ return list.map(x => `${x.ini} is also booked on the ${x.others.map(o => `${o.name} ${o.reg||""}`.trim()).join(" and the ")}`).join("; "); }
 function peopleOf(s){ return s && Array.isArray(s.people) ? s.people.filter(Boolean) : []; }
 function noteOf(s){ return s && filled(s.note) ? String(s.note) : ""; }
 function ymd(d){ return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`; }
@@ -704,15 +737,19 @@ function myBookingsHTML(){
   }
   if(!rows.size) return "";
   let clashes = 0;
+  const dIdx = dblIndex();
   const list = [...rows.entries()].sort((a,b)=>a[0].localeCompare(b[0])).map(([k, sl]) => {
     const [date, id] = k.split("|"), v = items.get(id);
     sl.sort((a,b)=>SLOTS.indexOf(a)-SLOTS.indexOf(b));
     // On days a replacement stands in, the replacement is the one to take out.
     const r = repOn(v, date), car = r && r.car ? r.car : v, off = !bookable(v, date) && v.type!=="Workboard";
     if(off) clashes++;
+    // Also booked on another vehicle at the same time?
+    const also = sl.map(s => { const o = (dIdx.get(`${date}|${s}|${mine}`)||[]).filter(i => i!==id).map(i => items.get(i)).filter(Boolean); return o.length ? `${s} (${o.map(x => `${x.name} ${x.reg||""}`.trim()).join(", ")})` : ""; }).filter(Boolean);
     const canTake = !off && date===todayStr() && car.active!==false && !tripsOut(car.id).length && !myTrips().some(j=>j.itemId===car.id);
-    return `<div class="item${off?" vclash":r && r.car?" vrepbk":""}" style="min-height:52px"><a class="main" href="#/veh/day/${date}" style="text-decoration:none;color:inherit"><div class="title">${esc(date===todayStr() ? "Today" : dayLabel(date))} · ${esc(sl.join(", "))}</div><div class="sub">${carTitleHTML(v, date)}</div>
-      ${off ? `<div class="sub vwarn">${esc(whyNot(v, date))}. Book another vehicle.</div>` : r && r.car ? `<div class="sub vamb">${esc(v.name)} is off the road: you'll have the ${esc(r.car.name)} ${esc(r.car.reg||"")}.</div>` : ""}</a>
+    return `<div class="item${off?" vclash":r && r.car?" vrepbk":also.length?" vdblbk":""}" style="min-height:52px"><a class="main" href="#/veh/day/${date}" style="text-decoration:none;color:inherit"><div class="title">${esc(date===todayStr() ? "Today" : dayLabel(date))} · ${esc(sl.join(", "))}</div><div class="sub">${carTitleHTML(v, date)}</div>
+      ${off ? `<div class="sub vwarn">${esc(whyNot(v, date))}. Book another vehicle.</div>` : r && r.car ? `<div class="sub vamb">${esc(v.name)} is off the road: you'll have the ${esc(r.car.name)} ${esc(r.car.reg||"")}.</div>` : ""}
+      ${also.length ? `<div class="sub vdbl">Also booked on another vehicle at the same time: ${esc(also.join(", "))}. Free one of them.</div>` : ""}</a>
       ${canTake ? `<a class="btn hv small-btn" href="#/veh/out/${esc(car.id)}">Take out</a>` : `<span class="chev">›</span>`}</div>`;
   }).join("");
   return `<h2>Your bookings (${esc(mine)}), next two weeks</h2>${clashes ? `<p class="notice err-notice small">${clashes===1 ? "One of your bookings is" : `${clashes} of your bookings are`} on a vehicle that's now off road. Book another vehicle for ${clashes===1 ? "it" : "them"}.</p>` : ""}<div class="list">${list}</div>`;
@@ -756,13 +793,14 @@ function renderBoard(ym){
     head2 += SLOTS.map((s,i)=>`<th class="sh${i===0?" v0":""}${wb?" wb":""}">${s}</th>`).join("");
   }
   head1 += `</tr>`; head2 += `</tr>`;
+  const dIdx = dblIndex();
   const body = boardDays.map((d, r) => {
     const bh = BANK_HOLS[d], cls = [isWeekend(d)?"wk":"", bh?"bh":"", d===t?"today":""].filter(Boolean).join(" ");
     const cells = boardCols.map(({v, slot}, c) => {
       const s = getSlot(v.id, d, slot), p = peopleOf(s), n = noteOf(s);
-      const ok = bookable(v, d), wb = v.type==="Workboard", rp = ok ? repOn(v, d) : null;
-      const k = ["c", slot==="AM"?"v0":"", wb?"wbc":(!ok?"off":""), !ok && !wb && p.length?"clash":"", rp?"rep":"", rp && p.length?"repbk":"", mine && p.includes(mine)?"mine":""].filter(Boolean).join(" ");
-      const tip = ok ? [p.join("/"), n, rp && rp.car ? (p.length ? `Uses the replacement: ${rp.car.name} ${rp.car.reg||""}` : `${rp.car.name} ${rp.car.reg||""} stands in`) : ""].filter(Boolean).join(" · ")
+      const ok = bookable(v, d), wb = v.type==="Workboard", rp = ok ? repOn(v, d) : null, dbl = wb ? [] : dblIn(dIdx, v.id, d, slot);
+      const k = ["c", slot==="AM"?"v0":"", wb?"wbc":(!ok?"off":""), !ok && !wb && p.length?"clash":"", rp?"rep":"", rp && p.length?"repbk":"", dbl.length?"dbl":"", mine && p.includes(mine)?"mine":""].filter(Boolean).join(" ");
+      const tip = ok ? [p.join("/"), n, dbl.length ? dblText(dbl) + " at the same time" : "", rp && rp.car ? (p.length ? `Uses the replacement: ${rp.car.name} ${rp.car.reg||""}` : `${rp.car.name} ${rp.car.reg||""} stands in`) : ""].filter(Boolean).join(" · ")
         : [p.join("/"), whyNot(v, d), p.length && !wb ? "Booked: needs another vehicle" : ""].filter(Boolean).join(" · ");
       return `<td class="${k}" data-r="${r}" data-c="${c}"${tip?` title="${esc(tip)}"`:""}>${esc(p.join("/"))}${n?`<span class="n">${esc(n)}</span>`:""}</td>`;
     }).join("");
@@ -770,7 +808,7 @@ function renderBoard(ym){
   }).join("");
   h += `<div class="vwrap" id="vwrap"><table class="vboard" id="vboard"><thead>${head1}${head2}</thead><tbody>${body}</tbody></table></div>
     <p class="muted small" style="margin-top:8px">Your bookings are highlighted. Weekends and bank holidays are shaded. Hover over a day to see the bank holiday's name.
-      Hatched cells can't be booked (off road); a red outline is a booking that needs another vehicle. Dotted cells: a replacement stands in that day (the vehicle's page says which); an amber outline is a booking that will use the replacement.</p>`;
+      Hatched cells can't be booked (off road); a red outline is a booking that needs another vehicle. Dotted cells: a replacement stands in that day (the vehicle's page says which); an amber outline is a booking that will use the replacement. A purple dashed outline means someone is booked on two vehicles at the same time.</p>`;
   const keep = document.getElementById("vwrap"), sx = keep ? keep.scrollLeft : 0, sy = keep ? keep.scrollTop : null;
   app.innerHTML = h;
   // The second header row sticks just under the first.
@@ -820,13 +858,16 @@ function renderDay(d){
   const mine = myInitials();
   const vs = vehicles().filter(v => v.active!==false && v.type!=="Replacement");   // replacements show on the vehicle they stand in for
   const pool = vs.filter(v => bookable(v, d)), other = vs.filter(v => !bookable(v, d));
+  const dIdx = dblIndex();
   h += `<div class="list vday">${pool.map(v => {
-    const sl = SLOTS.map(s => { const x = getSlot(v.id, d, s), p = peopleOf(x), n = noteOf(x);
-      return `<button type="button" class="vslot${mine && p.includes(mine)?" mine":""}${p.length||n?" taken":""}${p.length && repOn(v, d)?" repbk":""}" data-vact="day-slot" data-item="${esc(v.id)}" data-slot="${s}" aria-label="${esc(v.name)} ${SLOT_NAMES[s]}: ${esc(p.join(", ")||"free")}">
+    const dbls = [];
+    const sl = SLOTS.map(s => { const x = getSlot(v.id, d, s), p = peopleOf(x), n = noteOf(x), dbl = dblIn(dIdx, v.id, d, s);
+      if(dbl.length) dbls.push(`${s}: ${dblText(dbl)}`);
+      return `<button type="button" class="vslot${mine && p.includes(mine)?" mine":""}${p.length||n?" taken":""}${p.length && repOn(v, d)?" repbk":""}${dbl.length?" dbl":""}" data-vact="day-slot" data-item="${esc(v.id)}" data-slot="${s}" aria-label="${esc(v.name)} ${SLOT_NAMES[s]}: ${esc(p.join(", ")||"free")}">
         <small>${s}</small><span>${esc(p.join("/")) || "–"}</span>${n?`<em>${esc(n)}</em>`:""}</button>`; }).join("");
     const sub = subLine(v);
     return `<div class="panel"><div><b>${carTitleHTML(v, d)}</b>${sub?`<div class="sub muted small">${sub}</div>`:""}</div>
-      <div class="slots">${sl}</div>
+      <div class="slots">${sl}</div>${dbls.length ? `<div class="sub small vdbl" style="margin-top:6px">${dbls.map(esc).join("<br>")}</div>` : ""}
       <div class="row" style="margin-top:8px"><button type="button" class="btn small-btn" data-vact="day-all" data-item="${esc(v.id)}">Whole day</button><button type="button" class="btn small-btn" data-vact="day-range" data-item="${esc(v.id)}">Several days</button></div></div>`;
   }).join("") || `<div class="panel empty"><p class="muted">No vehicles can be booked on this day.</p></div>`}</div>`;
   if(other.length) h += `<h2>Not bookable here</h2><div class="list">${other.map(v=>{
@@ -1198,16 +1239,19 @@ function markDamageFixed(){
 /* Admins (4.3). The owners below are always admins (so the app can never be left without one); everyone else is
    in the list kept in vehConfig/admins, which any admin can change from the Admin section. firestore.rules checks
    the same two things. */
+let adminsOpen = false;
+document.addEventListener("toggle", e => { if(e.target && e.target.id==="adm_box") adminsOpen = e.target.open; }, true);
 function adminsHTML(){
   const list = adminList.slice().sort();
   const staffOpts = [...staff.values()].filter(p => !p.left && p.id && !OWNERS.includes(p.id) && !list.includes(p.id)).map(p => `<option value="${esc(p.id)}">${esc(p.name||"")}</option>`).join("");
-  return `<div class="panel" style="margin-top:10px"><p style="margin:0 0 6px"><b>Admins</b></p>
+  // Collapsed by default, like "Other teams' tools" on the main page (4.6.2); stays open across redraws once opened.
+  return `<details class="others vadmins" id="adm_box"${adminsOpen ? " open" : ""}><summary>Admins (${OWNERS.length + list.length})</summary><div class="panel" style="margin-top:6px">
     <p class="muted small" style="margin:0 0 8px">Admins can add and edit vehicles, change staff initials, mark damage fixed, change these settings and use the exports.</p>
     <div class="list">${OWNERS.map(e => `<div class="item" style="min-height:44px"><div class="main"><div class="title" style="font-size:15px">${esc(whoName(e))}</div><div class="sub">${esc(e)} · built in, can't be removed</div></div></div>`).join("")}
       ${list.map(e => `<div class="item" style="min-height:44px"><div class="main"><div class="title" style="font-size:15px">${esc(whoName(e))}</div><div class="sub">${esc(e)}</div></div><button class="btn small-btn" data-vact="adm-del" data-email="${esc(e)}">Remove</button></div>`).join("")}</div>
     <div class="field" style="margin-top:8px"><label for="adm_new">Add an admin <span class="unit">their Geosphere email</span></label>
       <input type="email" id="adm_new" list="adm_staff" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="name@geosphere-environmental.co.uk"><datalist id="adm_staff">${staffOpts}</datalist></div>
-    <button class="btn small-btn" style="margin-top:8px" data-vact="adm-add">Add admin</button><p class="warn" id="adm_err"></p></div>`;
+    <button class="btn small-btn" style="margin-top:8px" data-vact="adm-add">Add admin</button><p class="warn" id="adm_err"></p></div></details>`;
 }
 function saveAdmins(list, what){
   const FB = H.FB, emails = [...new Set(list.map(e => String(e).toLowerCase().trim()).filter(Boolean))].filter(e => !OWNERS.includes(e));
@@ -1262,7 +1306,8 @@ function openRange(itemId, date, anchor, opts){
   const t0 = tap ? getSlot(itemId, date, tap) : null, taken = tap && (peopleOf(t0).length || noteOf(t0));
   // A free cell starts as a new booking for AM and PM (plus EVE if that's what was tapped);
   // a booked cell starts as just that slot, ready to change.
-  const on = taken ? [tap] : [...new Set(["AM", "PM", ...(tap==="EVE" ? ["EVE"] : [])])];
+  // Several days (day view) starts with all three slots (4.6.2).
+  const on = !tap ? [...SLOTS] : taken ? [tap] : [...new Set(["AM", "PM", ...(tap==="EVE" ? ["EVE"] : [])])];
   const el = document.createElement("div"); el.className = "veditor"; el.id = "veditor"; el.setAttribute("role","dialog"); el.setAttribute("aria-label","Book");
   el.innerHTML = `<p class="vtitle">${esc(v.name)} ${esc(v.reg||"")} · ${tap ? esc(dayLabel(date)) : "several days"}</p>
     <div class="field"><label for="ve_people">Initials <span class="unit">e.g. PC, or GP/AW for two people</span></label>
@@ -1430,6 +1475,13 @@ table.vboard{border-collapse:separate;border-spacing:0;font-size:13px;user-selec
 .vwarn{color:var(--warn-text,#b3261e)}
 .item.vclash{border-color:var(--warn)}
 .vboard td.c.clash{box-shadow:inset 0 0 0 2px var(--warn);color:var(--warn-text,#b3261e);cursor:pointer}
+.vboard td.c.dbl{outline:2px dashed #7C3AED;outline-offset:-3px}
+.vslot.dbl{outline:2px dashed #7C3AED;outline-offset:-3px}
+.item.vdblbk{border-color:#7C3AED}
+.vdbl{color:#6D28D9;font-weight:600}
+:root[data-theme="dark"] .vdbl{color:#C4B5FD}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]) .vdbl{color:#C4B5FD}}
+details.vadmins{margin-top:14px}
 .vboard td.c.repbk{box-shadow:inset 0 0 0 2px #E0A800}
 .vslot.repbk{border-color:#E0A800}
 .item.vrepbk{border-color:#E0A800}
@@ -1509,7 +1561,7 @@ function tripBlockHTML(it){
   const ps = openProblems(it.id);
   if(ps.length) h += `<h2>Reported problems</h2><div class="list">${ps.map(p => `<div class="panel"><p style="margin:0"><b>${esc(CHECK_NAMES[p.check]||p.check)}</b> · ${p.safe===false ? `<span class="pill warn-p">Not safe to drive</span>` : `<span class="pill mute-p">Safe to drive</span>`}</p>
       <p style="margin:6px 0">${esc(p.note||"")}</p><p class="muted small" style="margin:0">${esc(p.initials||whoName(p.by))} · ${esc(fmtWhen(p.at))}</p>
-      <div class="row" style="margin-top:8px"><a class="btn small-btn" href="${esc(problemMail(it.id, p))}">Email problem</a>${isAdmin() ? `<button class="btn small-btn" data-vact="fix-problem" data-item="${esc(it.id)}" data-pid="${esc(p.id)}">Mark fixed</button>` : ""}</div></div>`).join("")}</div>`;
+      <div class="row" style="margin-top:8px"><button class="btn small-btn" data-vact="dm-from-problem" data-item="${esc(it.id)}" data-pid="${esc(p.id)}">Report as damage</button><a class="btn small-btn" href="${esc(problemMail(it.id, p))}">Email problem</a>${isAdmin() ? `<button class="btn small-btn" data-vact="fix-problem" data-item="${esc(it.id)}" data-pid="${esc(p.id)}">Mark fixed</button>` : ""}</div></div>`).join("")}</div>`;
   h += damageBlockHTML(it);
   if(itemTrips.id===it.id){
     h += `<h2>Recent trips</h2>`;
@@ -1604,7 +1656,8 @@ function saveOut(){
   // Not booked this half-day: book it for the driver, so the board shows it's in use.
   if(mine && bk && bookable(bk, t) && !peopleOf(getSlot(bk.id, t, sl)).length) writeSlots([{itemId:bk.id, date:t, slot:sl, people:[mine], note:""}]);
   tripDraft = null;
-  H.toast(problems.length ? "Taken out. The problem is shown on the vehicle." : "Taken out");
+  H.toast("Taken out");
+  damagePrompt = problems.length ? {itemId:id, problems} : null;
   location.hash = `#/veh/v/${id}`;
 }
 
@@ -1814,6 +1867,9 @@ document.addEventListener("click", e => {
   else if(act==="rel-keep") release("keep");
   else if(act==="fix-problem") fixProblem(b.dataset.item, b.dataset.pid);
   else if(act==="per-add") addPeriod(b.dataset.item);
+  else if(act==="dm-from-problems") damageFromProblems(b.dataset.item, damagePrompt ? damagePrompt.problems : []);
+  else if(act==="dm-from-problem") damageFromProblems(b.dataset.item, openProblems(b.dataset.item).filter(p => p.id===b.dataset.pid));
+  else if(act==="dm-prompt-no"){ damagePrompt = null; render(true); }
   else if(act==="per-del") delPeriod(b.dataset.item, b.dataset.pid);
   else if(act==="rep-add") addReplacement(b.dataset.item);
   else if(act==="rep-del") delReplacement(b.dataset.item, b.dataset.rid);
@@ -1828,7 +1884,10 @@ document.addEventListener("click", e => {
   else if(act==="dm-mail"){ /* the link opens the email app */ }
   else if(act==="export-trips") exportTrips(b.dataset.mode, b);
   else if(act==="day-range"){ const d = screen[1] && /^\d{4}-/.test(screen[1]) ? screen[1] : todayStr(); openRange(b.dataset.item, d, b); }
-  else if(act==="rng-multi"){ const on = b.getAttribute("aria-pressed")!=="true"; b.setAttribute("aria-pressed", String(on)); editor.several = on; updateRange(); }
+  else if(act==="rng-multi"){ const on = b.getAttribute("aria-pressed")!=="true"; b.setAttribute("aria-pressed", String(on)); editor.several = on;
+    // Turning Several days on selects AM, PM and EVE (4.6.2); you can still untick any of them.
+    if(on) document.querySelectorAll('#veditor [data-vact="rng-slot"]').forEach(x => x.setAttribute("aria-pressed", "true"));
+    updateRange(); }
   else if(act==="rng-slot" || act==="rng-wk"){ b.setAttribute("aria-pressed", String(b.getAttribute("aria-pressed")!=="true")); updateRange(); }
   else if(act==="rng-save") rangeSave();
   else if(act==="ed-save") edSave(false);

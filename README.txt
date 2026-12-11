@@ -168,6 +168,29 @@ VERSION 4.6 CHANGES
   "Ford Fiesta AB12 CDE (for Kia Ceed)" on the board, day view and "Your bookings". The replacement is added as a
   vehicle of type "Replacement": it is taken out and returned in the app as usual, keeps its own mileage, and is in
   both exports (journeys say which vehicle it stood in for). It has no column of its own on the board.
+  A replacement overrides an off-road period on the days it covers: those days stay bookable, and bookings on them
+  get an amber outline ("will use the replacement") instead of red.
 - Service due by miles: "Service in 300 miles" (from 500 miles before) and "Service overdue" now use the
   "Service due at" mileage as well as the date. The vehicle page shows the miles to go.
 - No Firestore rules change. Upload index.html, sw.js and vehicles.js together.
+
+VERSION 4.6.1 CHANGES
+- Lease mileage limit: Edit vehicle has an optional "Lease mileage limit" (e.g. 80000). When the vehicle's latest
+  mileage is within 5,000 miles of it, a "Lease limit: N miles left" notice shows on the Vehicles list and the
+  vehicle page; past it, "Over lease limit by N miles". The vehicle page shows the limit and miles to go, and the
+  Latest mileage export has "Lease limit" and "Miles left on lease" columns.
+- No Firestore rules change. Upload index.html, sw.js, vehicles.js and README.txt together.
+
+VERSION 4.6.2 CHANGES
+- Vehicle checks: if any check is marked Problem when taking a vehicle out, the vehicle's page opens with a prompt
+  to send a damage report (Report damage / Not now). The report is filled in from the check (what and the note,
+  and whether it's safe to drive) so the driver only needs to add photos and save.
+- Each reported problem on a vehicle's page now also has a "Report as damage" button.
+- Double bookings: if someone's initials are on more than one vehicle for the same day and slot, the cells get a
+  purple dashed outline on the month board and in the day view (with "PC is also booked on the …"), and "Your
+  bookings" says "Also booked on another vehicle at the same time … Free one of them". Workboard vehicles are ignored.
+- Several days now starts with AM, PM and EVE ticked (day view), and turning on Several days in the phone board's
+  panel ticks all three. A single tapped day still starts with AM and PM.
+- Admin section: the Admins list is now at the bottom, collapsed (tap "Admins (N)" to open it), like "Other
+  teams' tools" on the main page.
+- No Firestore rules change. Upload index.html, sw.js, vehicles.js and README.txt together.
