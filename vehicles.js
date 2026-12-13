@@ -247,6 +247,13 @@ function leaseFlag(it){
   return left <= LEASE_WARN_MILES ? `<span class="pill soon-p">Lease limit: ${esc(miles(left))} miles left</span>` : "";
 }
 // A mileage reading lower than the one before (4.6.3): flagged for admins until one marks it checked.
+// The note left on the latest return (e.g. "Parked round the back"), shown to the next driver (4.6.4).
+function lastReturnHTML(id, block){
+  const r = stateOf(id).lastReturn; if(!r || !filled(r.note)) return "";
+  const who = r.initials || (r.by ? whoName(r.by) : ""), when = r.at ? fmtWhen(r.at) : "";
+  return block ? `<p class="notice small" style="margin:0 0 10px"><b>Note from the last return</b>${who ? ` (${esc(who)}${when ? `, ${esc(when)}` : ""})` : ""}: ${esc(r.note)}</p>`
+    : `${esc(r.note)} <span class="muted small" style="font-weight:500">${esc([who, when].filter(Boolean).join(", "))}</span>`;
+}
 function mileageCheckOf(id){ const c = stateOf(id).mileageCheck; return c && c.text ? c : null; }
 function mileageCheckHTML(it){
   const c = mileageCheckOf(it.id); if(!c || !isAdmin()) return "";
@@ -388,6 +395,7 @@ function renderItem(id){
     ${it.lastResort ? row("Last resort", "Yes, use other vehicles first") : ""}
     ${filled(it.availableUntil) ? row("Available until", esc(fmtDay(it.availableUntil))) : ""}
     ${it.offRoad ? row("Off road", esc(it.offRoadNote || "Yes, not bookable for now")) : ""}
+    ${lastReturnHTML(id, false) ? row("Return note", lastReturnHTML(id, false)) : ""}
     ${row("Mileage", lastMiles(id)!==null ? `${esc(miles(lastMiles(id)))} <span class="muted small" style="font-weight:500">${esc(fmtWhen(stateOf(id).mileageAt))}</span>` : `<span class="muted" style="font-weight:500">Set by its first trip in the app</span>`)}
     ${row("MOT due", filled(it.motDue) ? esc(fmtDay(it.motDue)) : none)}
     ${row("Service due", [filled(it.serviceDue)?esc(fmtDay(it.serviceDue)):"", filled(it.serviceDueMiles)?esc(Number(it.serviceDueMiles).toLocaleString("en-GB"))+" miles"+(serviceLeft(it)!==null ? ` <span class="muted small" style="font-weight:500">(${serviceLeft(it)>0 ? `${esc(miles(serviceLeft(it)))} to go` : `${esc(miles(-serviceLeft(it)))} over`})</span>` : ""):""].filter(Boolean).join(" or ") || none)}
@@ -726,7 +734,9 @@ function todayStatus(it){
   const t = todayStr(), bk = bookFor(it, t) || it;   // a replacement shows the bookings of the vehicle it stands in for
   const bits = SLOTS.map(s => { const p = peopleOf(getSlot(bk.id, t, s)); return p.length ? `${s} ${p.join("/")}` : ""; }).filter(Boolean);
   if(!bookable(bk, t)) return {...st, label:"Gone back", cls:"mute-p", faded:true};
-  return bits.length ? {...st, label:"Booked today", cls:"soon-p", today:esc(bits.join(" · "))} : st;
+  // Which slots are booked today, e.g. "Booked PM+EVE" (4.6.4).
+  const booked = SLOTS.filter(x => peopleOf(getSlot(bk.id, t, x)).length);
+  return bits.length ? {...st, label:`Booked ${booked.join("+")}`, cls:"soon-p", today:esc(bits.join(" · "))} : st;
 }
 function myTripsHTML(){
   const mine = myTrips(); if(!mine.length) return "";
@@ -1576,7 +1586,8 @@ function tripBlockHTML(it){
     else if(!itemTrips.list.length) h += `<p class="muted small">No trips recorded in the app yet.</p>`;
     else h += `<div class="list">${itemTrips.list.slice(0,10).map(j => {
       const gap = (filled(j.gap) && j.gap!==0 ? `<div class="sub" style="color:var(--warn-text,#b3261e)">${j.gap>0 ? `${esc(miles(j.gap))} miles not recorded before this trip` : `Started ${esc(miles(-j.gap))} miles lower than the last return`}</div>` : "")
-        + (j.endLow ? `<div class="sub" style="color:var(--warn-text,#b3261e)">Returned ${esc(miles(j.endLow))} miles lower than it started: check the readings</div>` : "");
+        + (j.endLow ? `<div class="sub" style="color:var(--warn-text,#b3261e)">Returned ${esc(miles(j.endLow))} miles lower than it started: check the readings</div>` : "")
+        + (filled(j.returnNote) ? `<div class="sub">Return note: ${esc(j.returnNote)}</div>` : "");
       const probs = (j.problems||[]).length ? `<div class="sub">Checks: problem with ${esc(j.problems.map(p=>CHECK_NAMES[p.check]||p.check).join(", "))}</div>` : "";
       return `<div class="item" style="min-height:52px"><div class="main"><div class="title" style="font-size:15px">${esc(fmtWhen(j.startAt))} · ${esc(j.initials||whoName(j.by))}${j.ref?` · ${esc(j.ref)}`:""}</div>
         <div class="sub">${esc(miles(j.startMiles))} → ${j.status==="out" ? "still out" : `${esc(miles(j.endMiles))}${j.endLow ? "" : ` (${esc(miles(j.miles))} miles)`}`}${j.returnedBy && j.returnedBy!==j.by ? ` · returned by ${esc(whoName(j.returnedBy))}` : ""}</div>${gap}${probs}</div></div>`; }).join("")}</div>`;
@@ -1604,7 +1615,7 @@ function renderOut(id){
   const d = tripDraft, last = lastMiles(id), st = stateOf(id), t = todayStr(), sl = slotNow();
   const bk = bookFor(v, t);   // whose bookings apply: a replacement uses those of the vehicle it stands in for
   const mine = myInitials(), ppl = bk ? peopleOf(getSlot(bk.id, t, sl)) : [], out = tripsOut(id);
-  let h = errHTML() + `<div class="panel" style="margin-bottom:10px"><b>${carTitleHTML(v, t)}</b>${filled(v.notes)?`<div class="muted small">${esc(v.notes)}</div>`:""}</div>`;
+  let h = errHTML() + `<div class="panel" style="margin-bottom:10px"><b>${carTitleHTML(v, t)}</b>${filled(v.notes)?`<div class="muted small">${esc(v.notes)}</div>`:""}</div>` + lastReturnHTML(id, true);
   const rp = v.type==="Replacement" ? null : repOn(v, t);
   if(rp && rp.car) h += `<p class="notice err-notice"><b>${esc(v.name)} is off the road.</b> ${esc(rp.car.name)} ${esc(rp.car.reg||"")} is standing in for it until ${esc(shortDay(rp.to))}. <a href="#/veh/out/${esc(rp.car.id)}">Take out the ${esc(rp.car.name)}</a> instead.</p>`;
   const orp = offRoadOn(v, t);
@@ -1618,7 +1629,7 @@ function renderOut(id){
   if(unsafe.length) h += `<p class="notice err-notice"><b>Reported not safe to drive:</b> ${esc(unsafe.map(p=>`${CHECK_NAMES[p.check]||p.check}: ${p.note}`).join("; "))}</p>`;
   if(ppl.length && !ppl.includes(mine)) h += `<p class="notice">Booked by <b>${esc(ppl.join("/"))}</b> this ${esc(SLOT_NAMES[sl].toLowerCase())}. Check with them before taking it.</p>`;
   else if(v.type==="Workboard") h += `<p class="muted small" style="margin:0 2px 10px">Workboard vehicle: book it on the Workboard as usual. The trip and mileage are recorded here.</p>`;
-  else if(!ppl.length && bk && bookable(bk, t)) h += `<p class="muted small" style="margin:0 2px 10px">Not booked this ${esc(SLOT_NAMES[sl].toLowerCase())}: taking it out books it for you (${esc(mine)})${bk.id!==id ? ` on the ${esc(bk.name)}'s row` : ""}.</p>`;
+  else if(!ppl.length && bk && bookable(bk, t)) h += `<p class="muted small" style="margin:0 2px 10px">Not booked this ${esc(SLOT_NAMES[sl].toLowerCase())}: taking it out books it for you (${esc(mine)}${sl==="AM" && !peopleOf(getSlot(bk.id, t, "PM")).length ? ", morning and afternoon" : ""})${bk.id!==id ? ` on the ${esc(bk.name)}'s row` : ""}.</p>`;
   const projOpts = (H.projects()||[]).filter(p=>p && p.fullNo).slice(0,400).map(p=>`<option value="${esc(p.fullNo)}${p.site?` ${esc(p.site)}`:""}"></option>`).join("");
   h += `<div class="panel"><div class="grid">
     <div class="field wide"><label for="t_start">Start mileage <span class="unit">from the dashboard</span></label>
@@ -1636,6 +1647,7 @@ function renderOut(id){
   </div></div>`;
   app.innerHTML = h;
 }
+function autoSlots(sl){ return sl==="AM" ? ["AM","PM"] : [sl]; }
 function saveOut(){
   const d = readTrip(), id = d.itemId, v = items.get(id), err = document.getElementById("t_err");
   const fail = m => { if(err){ err.textContent = m; err.scrollIntoView({block:"nearest"}); } };
@@ -1663,7 +1675,10 @@ function saveOut(){
     problems:[...openProblems(id), ...problems],
     ...(last!==null && start<last ? {mileageCheck:{text:`Taken out at ${miles(start)}, ${miles(last - start)} less than the last recorded mileage (${miles(last)})`, at, by:me(), journeyId:jid}} : {})});
   // Not booked this half-day: book it for the driver, so the board shows it's in use.
-  if(mine && bk && bookable(bk, t) && !peopleOf(getSlot(bk.id, t, sl)).length) writeSlots([{itemId:bk.id, date:t, slot:sl, people:[mine], note:""}]);
+  // Taken out in the morning: book AM and PM (4.6.4), as it's usually out until the afternoon; returning early offers
+  // to free the rest. Only free slots are booked.
+  if(mine && bk && bookable(bk, t) && !peopleOf(getSlot(bk.id, t, sl)).length)
+    writeSlots(autoSlots(sl).filter(s => !peopleOf(getSlot(bk.id, t, s)).length).map(s => ({itemId:bk.id, date:t, slot:s, people:[mine], note:""})));
   tripDraft = null;
   H.toast("Taken out");
   damagePrompt = problems.length ? {itemId:id, problems} : null;
@@ -1687,7 +1702,7 @@ function renderRet(jid){
   if(j.by!==me()) h += `<p class="notice">You're returning this for <b>${esc(whoName(j.by))}</b>.</p>`;
   h += `<div class="panel"><div class="grid">
     <div class="field wide"><label for="t_end">End mileage <span class="unit">from the dashboard</span></label><input type="text" id="t_end" data-tk="endMiles" inputmode="numeric" autocomplete="off" value="${esc(d.endMiles)}" style="font-size:20px"></div>
-    <div class="field wide"><label for="t_note">Note <span class="unit">optional</span></label><input type="text" id="t_note" data-tk="note" autocomplete="off" value="${esc(d.note)}" placeholder="e.g. Parked at the back, low on fuel"></div>
+    <div class="field wide"><label for="t_note">Note <span class="unit">optional</span></label><input type="text" id="t_note" data-tk="note" autocomplete="off" value="${esc(d.note)}" placeholder="e.g. Parked at the back, low on fuel"><p class="muted small" style="margin:4px 0 0">Shown to the next person who takes it out.</p></div>
     <div class="field wide"><button class="btn primary block" data-vact="trip-ret">Return</button><p class="warn" id="t_err"></p>
       <p class="small" style="margin:8px 0 0">Any damage? <a href="#/veh/damage/new/${esc(j.itemId)}">Report damage</a></p></div></div></div>`;
   app.innerHTML = h;
@@ -1707,7 +1722,9 @@ function saveRet(){
   writeTrip(j.id, {status:"returned", endAt:at, endMiles:end, miles:low ? null : end - j.startMiles, endLow:low ? j.startMiles - end : null, returnedBy:me(), returnNote:String(d.note||"").trim().slice(0,200)}, false);
   openTrips.delete(j.id);
   const still = tripsOut(j.itemId)[0];
+  const rnote = String(d.note||"").trim().slice(0,200);
   writeState(j.itemId, {mileage:end, mileageAt:at, mileageBy:me(), mileageSource:"return",
+    lastReturn:{note:rnote, at, by:me(), initials:myInitials()||""},   // shown to the next driver (4.6.4)
     out: still ? {journeyId:still.id, by:still.by, initials:still.initials, since:still.startAt, ref:still.ref||""} : null,
     ...(low ? {mileageCheck:{text:`Returned at ${miles(end)}, ${miles(j.startMiles - end)} less than the start mileage (${miles(j.startMiles)})`, at, by:me(), journeyId:j.id}} : {})});
   tripDraft = null;

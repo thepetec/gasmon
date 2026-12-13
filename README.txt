@@ -204,3 +204,14 @@ VERSION 4.6.3 CHANGES
 - Either case flags the vehicle for admins: a "Mileage check" tag on the Vehicles list and a box on the vehicle's
   page with the details and a "Mark checked" button. The Journey records export has a new "Mileage check" column.
 - No Firestore rules change. Upload index.html, sw.js, vehicles.js and README.txt together.
+
+VERSION 4.6.4 CHANGES
+- Taking out a vehicle that isn't booked, in the morning, now books it for the driver for AM and PM (only slots
+  that are free), so the board shows it's out until the afternoon. Returning early still offers to free the rest.
+  Taken out in the afternoon or evening: just that half-day, as before.
+- The vehicle status says which slots are booked today, e.g. "Booked PM+EVE" (was "Booked today"). Unbooked
+  vehicles still say "Available".
+- Return notes (e.g. "Parked round the back") are now shown to the next driver: on the take-out screen ("Note from
+  the last return") and as "Return note" on the vehicle's page, as well as in each trip and the Journey records
+  export as before. The return screen says the note will be shown to the next person.
+- No Firestore rules change. Upload index.html, sw.js, vehicles.js and README.txt together.
