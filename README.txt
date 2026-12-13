@@ -194,3 +194,13 @@ VERSION 4.6.2 CHANGES
 - Admin section: the Admins list is now at the bottom, collapsed (tap "Admins (N)" to open it), like "Other
   teams' tools" on the main page.
 - No Firestore rules change. Upload index.html, sw.js, vehicles.js and README.txt together.
+
+VERSION 4.6.3 CHANGES
+- Returning a vehicle with an end mileage LOWER than its start mileage is now allowed after a check ("If the
+  dashboard really says…"), instead of being refused. This stops a mistyped start reading (e.g. an extra digit)
+  blocking the return. The trip shows "Returned N miles lower than it started", its Miles is left blank, and the
+  latest mileage becomes the reading entered, so the next trip starts from the right figure.
+- Taking out at a mileage lower than the last recorded one still asks first, now with clearer wording.
+- Either case flags the vehicle for admins: a "Mileage check" tag on the Vehicles list and a box on the vehicle's
+  page with the details and a "Mark checked" button. The Journey records export has a new "Mileage check" column.
+- No Firestore rules change. Upload index.html, sw.js, vehicles.js and README.txt together.
