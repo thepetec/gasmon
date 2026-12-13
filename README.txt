@@ -221,3 +221,8 @@ VERSION 4.6.5 CHANGES
   what "the rest of today" means on an early return. AM is until 12:00; EVE from 17:30.
 - "Your bookings": once you've taken out a vehicle booked for today, its "Take out" button becomes "Return".
 - Only vehicles.js, index.html and sw.js (version) changed. No Firestore rules change.
+
+VERSION 4.6.6 CHANGES
+- Rolled back the 4.6.5 "Return" button in "Your bookings": it duplicated the Return button in the "You have out"
+  box (which shows vehicles out with the signed-in account). The 4.6.5 PM-until-17:30 timing stays.
+- Only vehicles.js, index.html and sw.js (version) changed. No Firestore rules change.

@@ -764,12 +764,10 @@ function myBookingsHTML(){
     // Also booked on another vehicle at the same time?
     const also = sl.map(s => { const o = (dIdx.get(`${date}|${s}|${mine}`)||[]).filter(i => i!==id).map(i => items.get(i)).filter(Boolean); return o.length ? `${s} (${o.map(x => `${x.name} ${x.reg||""}`.trim()).join(", ")})` : ""; }).filter(Boolean);
     const canTake = !off && date===todayStr() && car.active!==false && !tripsOut(car.id).length && !myTrips().some(j=>j.itemId===car.id);
-    // Already out with you today: a Return button takes the Take out button's place (4.6.5).
-    const myOut = date===todayStr() ? myTrips().find(j => j.itemId===car.id) : null;
     return `<div class="item${off?" vclash":r && r.car?" vrepbk":also.length?" vdblbk":""}" style="min-height:52px"><a class="main" href="#/veh/day/${date}" style="text-decoration:none;color:inherit"><div class="title">${esc(date===todayStr() ? "Today" : dayLabel(date))} · ${esc(sl.join(", "))}</div><div class="sub">${carTitleHTML(v, date)}</div>
       ${off ? `<div class="sub vwarn">${esc(whyNot(v, date))}. Book another vehicle.</div>` : r && r.car ? `<div class="sub vamb">${esc(v.name)} is off the road: you'll have the ${esc(r.car.name)} ${esc(r.car.reg||"")}.</div>` : ""}
       ${also.length ? `<div class="sub vdbl">Also booked on another vehicle at the same time: ${esc(also.join(", "))}. Free one of them.</div>` : ""}</a>
-      ${canTake ? `<a class="btn hv small-btn" href="#/veh/out/${esc(car.id)}">Take out</a>` : myOut ? `<a class="btn hv small-btn" href="#/veh/ret/${esc(myOut.id)}">Return</a>` : `<span class="chev">›</span>`}</div>`;
+      ${canTake ? `<a class="btn hv small-btn" href="#/veh/out/${esc(car.id)}">Take out</a>` : `<span class="chev">›</span>`}</div>`;
   }).join("");
   return `<h2>Your bookings (${esc(mine)}), next two weeks</h2>${clashes ? `<p class="notice err-notice small">${clashes===1 ? "One of your bookings is" : `${clashes} of your bookings are`} on a vehicle that's now off road. Book another vehicle for ${clashes===1 ? "it" : "them"}.</p>` : ""}<div class="list">${list}</div>`;
 }
