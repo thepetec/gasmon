@@ -215,3 +215,9 @@ VERSION 4.6.4 CHANGES
   the last return") and as "Return note" on the vehicle's page, as well as in each trip and the Journey records
   export as before. The return screen says the note will be shown to the next person.
 - No Firestore rules change. Upload index.html, sw.js, vehicles.js and README.txt together.
+
+VERSION 4.6.5 CHANGES
+- PM now runs until 17:30 (was 17:00) for the app's own timing: which half-day an unbooked take-out books, and
+  what "the rest of today" means on an early return. AM is until 12:00; EVE from 17:30.
+- "Your bookings": once you've taken out a vehicle booked for today, its "Take out" button becomes "Return".
+- Only vehicles.js, index.html and sw.js (version) changed. No Firestore rules change.
