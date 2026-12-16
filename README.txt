@@ -238,3 +238,11 @@ VERSION 4.7 CHANGES
   exported as nm, when every hole on the visit is groundwater only.
 - New fields: projects.gasMode, projects.locations.<id>.readingMode, visits.readingMode. No Firestore rule changes.
 
+VERSION 4.7.1 CHANGES
+- Vehicle servicing: Edit vehicle's "Service due" date and "Service due at" miles are replaced by "Last service"
+  (date), "Last service mileage" and "Service interval" (miles). The next service is due 12 months after the last
+  service, or at last service mileage + interval, whichever comes first. "Service due …" shows from 2 weeks before
+  that date or within 500 miles of that mileage; "Service overdue" after either. The vehicle page shows Last service,
+  Service interval and Next service (with miles to go). Vehicles that still have the older "Service due" values keep
+  using them until the new fields are filled in (the form shows what was set).
+- Only vehicles.js, index.html and sw.js (version) changed. No Firestore rules change.
