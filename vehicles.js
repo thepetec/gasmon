@@ -106,7 +106,9 @@ function periodsOf(v){ return Array.isArray(v && v.offRoadPeriods) ? v.offRoadPe
 function offRoadOn(v, date){ return periodsOf(v).find(p => date>=p.from && date<=p.to) || null; }
 function repsOf(v){ return Array.isArray(v && v.replacements) ? v.replacements.filter(r => r && r.itemId && r.from && r.to) : []; }
 // The replacement standing in for vehicle v on a date: {id, itemId, from, to, car}.
-function repOn(v, date){ const r = repsOf(v).find(x => date>=x.from && date<=x.to); return r ? {...r, car:items.get(r.itemId) || null} : null; }
+// Replacements whose vehicle still exists (one deleted from the database is ignored everywhere but the admin list, 4.7.2).
+function liveReps(v){ return repsOf(v).filter(r => items.has(r.itemId)); }
+function repOn(v, date){ const r = liveReps(v).find(x => date>=x.from && date<=x.to); return r ? {...r, car:items.get(r.itemId) || null} : null; }
 // Every period a replacement vehicle covers: [{orig, id, from, to}], earliest first.
 function coverList(rv){
   const out = [];
@@ -296,7 +298,7 @@ function periodLines(it){
   }
   for(const p of periodsOf(it)) if(p.to >= t && p.from <= soon)
     out.push((p.from <= t ? `Off road until ${shortDay(p.to)}` : `Off road ${spanText(p.from, p.to)}`) + (filled(p.note) ? ": " + p.note : ""));
-  for(const r of repsOf(it)) if(r.to >= t && r.from <= soon){ const car = items.get(r.itemId), nm = car ? `${car.name} ${car.reg||""}`.trim() : "A replacement";
+  for(const r of liveReps(it)) if(r.to >= t && r.from <= soon){ const car = items.get(r.itemId), nm = car ? `${car.name} ${car.reg||""}`.trim() : "A replacement";
     out.push(r.from <= t ? `${nm} is standing in for it until ${shortDay(r.to)}` : `${nm} stands in for it ${spanText(r.from, r.to)}`); }
   return out;
 }
@@ -304,6 +306,18 @@ function vehicles(){
   return [...items.values()].filter(i=>i.kind==="vehicle" && !i.deleted)
     .sort((a,b)=>statusOf(a).rank-statusOf(b).rank || sortName(a,b));
 }
+// Month board and day view order (4.7.2): an admin-set "Month board position", otherwise the old Vehicle Board's
+// order (Experts first), then the rest by name.
+const BOARD_DEFAULT = ["MH74JYV","MH74JZA","BV24ZPZ","AV25NBK","AV25LHM","AX73GGP"];
+function boardKey(v){
+  if(filled(v.boardOrder)) return Number(v.boardOrder);
+  const i = BOARD_DEFAULT.indexOf(String(v.reg||"").replace(/[^A-Z0-9]/gi,"").toUpperCase());
+  return i>=0 ? i+1 : 1000;
+}
+function byBoard(a,b){ return boardKey(a)-boardKey(b) || sortName(a,b); }
+// Vehicles home order (4.7.2): Workboard vehicles first (they have no bookings or Take out buttons above them),
+// then the rest as before; vehicles no longer in use stay at the bottom.
+function homeOrder(vs){ const g = v => statusOf(v).rank===3 ? 2 : v.type==="Workboard" ? 0 : 1; return vs.map((v,i)=>[v,i]).sort((a,b)=>g(a[0])-g(b[0]) || a[1]-b[1]).map(x=>x[0]); }
 
 /* ---------- Screens ---------- */
 function route(parts){
@@ -350,7 +364,7 @@ function renderHome(){
   const app = document.getElementById("app");
   let h = WIP + errHTML();
   if(!loaded.items){ app.innerHTML = h + waitHTML(); return; }
-  const vs = vehicles();
+  const vs = homeOrder(vehicles());
   if(vs.length){
     h += `<div class="row" style="margin:4px 0 2px">${wideScreen()
       ? `<a class="btn hv" href="#/veh/board">Booking board</a><a class="btn" href="#/veh/day">Day view</a>`
@@ -435,8 +449,12 @@ function periodsHTML(it){
     return h;
   }
   if(it.type==="Workboard" || !active) return h;
-  const offs = periodsOf(it).filter(p => p.to >= t).sort((a,b) => a.from.localeCompare(b.from));
-  const reps = repsOf(it).filter(r => r.to >= t).sort((a,b) => a.from.localeCompare(b.from));
+  const byFrom = (a,b) => a.from.localeCompare(b.from);
+  const offs = periodsOf(it).filter(p => p.to >= t).sort(byFrom);
+  const reps = repsOf(it).filter(r => r.to >= t && items.has(r.itemId)).sort(byFrom);
+  // Past periods and replacements, and replacements whose vehicle has been deleted: admins can still remove them (4.7.2).
+  const oldOffs = periodsOf(it).filter(p => p.to < t).sort(byFrom).reverse();
+  const oldReps = repsOf(it).filter(r => r.to < t || !items.has(r.itemId)).sort(byFrom).reverse();
   const dateIn = (k, label, dflt) => `<div class="field"><label for="${k}">${label}</label><input type="date" id="${k}" data-pf="${k}" value="${esc(pf(k, dflt))}"></div>`;
   h += `<h2>Off road periods</h2>`;
   h += offs.length ? `<div class="list">${offs.map(p => `<div class="item" style="min-height:52px"><div class="main"><div class="title" style="font-size:15px">${esc(spanText(p.from, p.to))}${p.from<=t ? " (now)" : ""}</div>${filled(p.note)?`<div class="sub">${esc(p.note)}</div>`:""}</div>
@@ -456,6 +474,16 @@ function periodsHTML(it){
       <div class="field"><label for="rp_reg">Registration</label><input type="text" id="rp_reg" data-pf="rp_reg" value="${esc(pf("rp_reg"))}" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false" placeholder="e.g. AB12 CDE"></div></div>
     <div class="rgdates" style="margin-top:8px">${dateIn("rp_from","From",t)}${dateIn("rp_to","To","")}</div>
     <div class="row" style="margin-top:8px"><button class="btn" data-vact="rep-add" data-item="${esc(it.id)}">Add replacement</button></div><p class="warn" id="rp_err"></p></div>`;
+  if(adm && (oldOffs.length || oldReps.length)){
+    const rowHTML = (title, sub, act, attr, extra) => `<div class="item" style="min-height:48px"><div class="main"><div class="title" style="font-size:14.5px">${title}</div>${sub ? `<div class="sub">${sub}</div>` : ""}</div>
+      <button class="btn small-btn" data-vact="${act}" data-item="${esc(it.id)}" ${attr}>Remove</button></div>`;
+    h += `<details class="others" style="margin-top:14px"><summary>Past off-road periods and replacements (${oldOffs.length + oldReps.length})</summary>
+      <p class="muted small" style="margin:6px 2px">Still shown on the month board for those dates. Remove any that were only tests or mistakes.</p><div class="list">
+      ${oldOffs.map(p => rowHTML(`Off road ${esc(spanText(p.from, p.to))}`, filled(p.note) ? esc(p.note) : "", "per-del", `data-pid="${esc(p.id)}"`)).join("")}
+      ${oldReps.map(r => { const car = items.get(r.itemId);
+        return rowHTML(car ? `${esc(car.name)} <span class="vreg">${esc(car.reg||"")}</span>` : "Replacement (vehicle deleted)", esc(spanText(r.from, r.to)) + (car ? "" : " · no longer shown anywhere"), "rep-del", `data-rid="${esc(r.id)}"`); }).join("")}
+    </div></details>`;
+  }
   return h;
 }
 function readPer(){ document.querySelectorAll("main [data-pf]").forEach(el => { perForm[el.dataset.pf] = el.value; }); }
@@ -516,7 +544,7 @@ function addReplacement(id){
   if(!reDate.test(from) || !reDate.test(to)) return fail("Pick the first and last day it stands in.");
   if(to < from) return fail("The last day is before the first.");
   if(to < todayStr()) return fail("That period is already over.");
-  const mine = overlaps(repsOf(it), from, to); if(mine) return fail(`A replacement already stands in ${spanText(mine.from, mine.to)}. Remove it first, or pick other days.`);
+  const mine = overlaps(liveReps(it), from, to); if(mine) return fail(`A replacement already stands in ${spanText(mine.from, mine.to)}. Remove it first, or pick other days.`);
   const compact = r => normReg(r).replace(/[^A-Z0-9]/g,"");
   let car = [...items.values()].find(x => x.kind==="vehicle" && compact(x.reg)===compact(reg));
   if(car && car.id===id) return fail("That's this vehicle's own registration.");
@@ -540,7 +568,7 @@ function addReplacement(id){
 function delReplacement(id, rid){
   if(!isAdmin()) return;
   const it = items.get(id), r = repsOf(it).find(x => x.id===rid); if(!r) return;
-  const car = items.get(r.itemId) || {name:"the replacement"};
+  const car = items.get(r.itemId) || {name:"the deleted replacement"};
   if(!confirm(`Remove ${car.name} as the ${it.name}'s replacement ${spanText(r.from, r.to)}? Bookings stay on the ${it.name}.`)) return;
   const list = repsOf(it).filter(x => x.id!==rid);
   writeItem(id, {replacements:list}, false); items.set(id, {...it, replacements:list});
@@ -548,8 +576,8 @@ function delReplacement(id, rid){
 }
 
 /* Add / edit form. Kept in "draft" until Save, so a sync update can't wipe it. */
-function blankDraft(){ return {type:"Pool", name:"", reg:"", notes:"", priorityFor:"", lastResort:false, availableUntil:"", motDue:"", lastService:"", lastServiceMiles:"", serviceIntervalMiles:"", leaseMiles:"", active:true, offRoad:false, offRoadNote:"", correctMiles:""}; }
-function draftFrom(it){ const d = blankDraft(); for(const k of Object.keys(d)) if(it[k]!==undefined && it[k]!==null) d[k] = it[k]; for(const k of ["lastServiceMiles","serviceIntervalMiles"]) d[k] = filled(it[k]) ? String(it[k]) : ""; d.leaseMiles = filled(it.leaseMiles) ? String(it.leaseMiles) : ""; d.correctMiles = ""; return d; }
+function blankDraft(){ return {type:"Pool", name:"", reg:"", notes:"", priorityFor:"", lastResort:false, availableUntil:"", motDue:"", lastService:"", lastServiceMiles:"", serviceIntervalMiles:"", leaseMiles:"", boardOrder:"", active:true, offRoad:false, offRoadNote:"", correctMiles:""}; }
+function draftFrom(it){ const d = blankDraft(); for(const k of Object.keys(d)) if(it[k]!==undefined && it[k]!==null) d[k] = it[k]; for(const k of ["lastServiceMiles","serviceIntervalMiles","boardOrder"]) d[k] = filled(it[k]) ? String(it[k]) : ""; d.leaseMiles = filled(it.leaseMiles) ? String(it.leaseMiles) : ""; d.correctMiles = ""; return d; }
 function segHTML(key, opts, val){
   return `<div class="seg" role="group" data-vseg="${key}">${opts.map(([v,l])=>`<button type="button" data-val="${esc(v)}" aria-pressed="${String(v)===String(val)}">${esc(l)}</button>`).join("")}</div>`;
 }
@@ -577,6 +605,8 @@ function renderEdit(id){
     <div class="field wide"><label for="v_lastServiceMiles">Last service mileage <span class="unit">miles, optional</span></label><input type="text" id="v_lastServiceMiles" data-vk="lastServiceMiles" inputmode="numeric" value="${esc(d.lastServiceMiles)}" autocomplete="off"></div>
     <div class="field wide"><label for="v_serviceIntervalMiles">Service interval <span class="unit">miles, e.g. 10000</span></label><input type="text" id="v_serviceIntervalMiles" data-vk="serviceIntervalMiles" inputmode="numeric" value="${esc(d.serviceIntervalMiles)}" autocomplete="off">
       <p class="muted small" style="margin:4px 0 0">The next service is due 12 months after the last one, or at last service mileage + interval, whichever comes first. "Service due" shows from 2 weeks or ${esc(miles(SERVICE_SOON_MILES))} miles before.${it && (filled(it.serviceDue) || filled(it.serviceDueMiles)) && !filled(d.lastService) && !filled(d.lastServiceMiles) ? ` Previously set: service due ${esc([filled(it.serviceDue)?fmtDay(it.serviceDue):"", filled(it.serviceDueMiles)?miles(Number(it.serviceDueMiles))+" miles":""].filter(Boolean).join(" or "))} (used until you fill these in).` : ""}</p></div>
+    <div class="field wide"><label for="v_boardOrder">Month board position <span class="unit">optional; 1 = first column</span></label><input type="text" id="v_boardOrder" data-vk="boardOrder" inputmode="numeric" value="${esc(d.boardOrder)}" autocomplete="off">
+      <p class="muted small" style="margin:4px 0 0">Order on the month board and day view. Leave blank for the usual order (as on the old Vehicle Board, Experts first).</p></div>
     <div class="field wide"><label for="v_leaseMiles">Lease mileage limit <span class="unit">miles, lease vehicles only, e.g. 80000</span></label><input type="text" id="v_leaseMiles" data-vk="leaseMiles" inputmode="numeric" value="${esc(d.leaseMiles)}" autocomplete="off">
       <p class="muted small" style="margin:4px 0 0">A notice shows on the vehicle when it's within ${esc(miles(LEASE_WARN_MILES))} miles of the limit.</p></div>
     <div class="field wide"><label>Bookable</label>${segHTML("offRoad", [[false,"Yes"],[true,"No, off road for now"]], d.offRoad)}
@@ -600,7 +630,7 @@ function cleanDraft(d){
   return {kind:"vehicle", type:TYPES.includes(d.type)?d.type:"Pool", name:String(d.name||"").trim(), reg:normReg(d.reg),
     notes:String(d.notes||"").trim(), priorityFor:String(d.priorityFor||"").trim().toUpperCase(), lastResort:!!d.lastResort,
     availableUntil:d.availableUntil||"", motDue:d.motDue||"", lastService:d.lastService||"",
-    lastServiceMiles:num(d.lastServiceMiles), serviceIntervalMiles:num(d.serviceIntervalMiles), leaseMiles: /^\d+$/.test(lease) ? Number(lease) : null, active:d.active!==false,
+    lastServiceMiles:num(d.lastServiceMiles), serviceIntervalMiles:num(d.serviceIntervalMiles), boardOrder:num(d.boardOrder), leaseMiles: /^\d+$/.test(lease) ? Number(lease) : null, active:d.active!==false,
     offRoad:!!d.offRoad, offRoadNote:String(d.offRoadNote||"").trim().slice(0,120)};
 }
 function saveDraft(){
@@ -610,6 +640,7 @@ function saveDraft(){
   if(!v.name) return fail("Give the vehicle a name, e.g. Kia Sportage.");
   if(!v.reg) return fail("Enter the registration.");
   if(filled(draft.lastServiceMiles) && v.lastServiceMiles===null) return fail("Last service mileage should be a whole number, e.g. 45200.");
+  if(filled(draft.boardOrder) && v.boardOrder===null) return fail("Month board position should be a whole number, e.g. 1.");
   if(filled(draft.serviceIntervalMiles) && v.serviceIntervalMiles===null) return fail("The service interval should be a whole number of miles, e.g. 10000.");
   if(v.lastService && v.lastService > todayStr()) return fail("The last service date is in the future.");
   // The new fields replace the older "Service due" date / miles once filled in.
@@ -630,7 +661,7 @@ function saveDraft(){
     writeState(it.id, {mileage:cm, mileageAt:nowISO(), mileageBy:me(), mileageSource:"correction"});
   }
   const changes = {};
-  for(const [k,val] of Object.entries(v)){ const old = it[k] ?? (typeof val==="boolean" ? (k==="active") : (["serviceDueMiles","leaseMiles","lastServiceMiles","serviceIntervalMiles"].includes(k) ? null : "")); if(old!==val) changes[k] = val; }
+  for(const [k,val] of Object.entries(v)){ const old = it[k] ?? (typeof val==="boolean" ? (k==="active") : (["serviceDueMiles","leaseMiles","lastServiceMiles","serviceIntervalMiles","boardOrder"].includes(k) ? null : "")); if(old!==val) changes[k] = val; }
   draft = null;
   if(Object.keys(changes).length){ writeItem(it.id, changes, false); H.toast("Saved"); }
   location.hash = `#/veh/v/${it.id}`;
@@ -717,7 +748,7 @@ function bookable(v, date){
   return true;
 }
 function poolForMonth(ym){
-  return vehicles().filter(v => v.active!==false && v.type!=="Replacement" && !(filled(v.availableUntil) && v.availableUntil < ym+"-01"));
+  return vehicles().filter(v => v.active!==false && v.type!=="Replacement" && !(filled(v.availableUntil) && v.availableUntil < ym+"-01")).sort(byBoard);
 }
 
 function watchQuery(from, to, map, onDone){
@@ -818,7 +849,7 @@ function renderBoard(ym){
     const wb = v.type==="Workboard" || !!v.offRoad;
     // Off-road periods and replacements that touch this month (4.6).
     const offs = periodsOf(v).filter(p => p.to >= m0 && p.from <= m1).map(p => `Off road ${spanText(p.from, p.to)}${filled(p.note) ? ": " + p.note : ""}`);
-    const reps = repsOf(v).filter(r => r.to >= m0 && r.from <= m1), repNow = repOn(v, focus);
+    const reps = liveReps(v).filter(r => r.to >= m0 && r.from <= m1), repNow = repOn(v, focus);
     const repTxt = reps.map(r => { const car = items.get(r.itemId); return `${car ? `${car.name} ${car.reg||""}`.trim() : "Replacement"} ${spanText(r.from, r.to)}`; });
     const x = [damageText(v.id) ? esc(damageText(v.id)) : "", v.type==="Workboard" ? "Booked on the Workboard" : "", v.offRoad ? esc("Off road" + (filled(v.offRoadNote) ? ": " + v.offRoadNote : "")) : "",
       ...offs.map(o => `<b class="vwarn">${esc(o)}</b>`), ...repTxt.map(o => `<b>${esc(o)}</b>`), filled(v.priorityFor) ? `Priority for ${esc(v.priorityFor)}` : "",
@@ -892,7 +923,7 @@ function renderDay(d){
   if(isWeekend(d) || bh) h += `<p class="notice small">${esc(bh || "Weekend")}</p>`;
   if(!loaded.items || !monthLoaded){ app.innerHTML = h + waitHTML(); return; }
   const mine = myInitials();
-  const vs = vehicles().filter(v => v.active!==false && v.type!=="Replacement");   // replacements show on the vehicle they stand in for
+  const vs = vehicles().filter(v => v.active!==false && v.type!=="Replacement").sort(byBoard);   // replacements show on the vehicle they stand in for
   const pool = vs.filter(v => bookable(v, d)), other = vs.filter(v => !bookable(v, d));
   const dIdx = dblIndex();
   h += `<div class="list vday">${pool.map(v => {

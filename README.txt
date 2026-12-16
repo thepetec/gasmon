@@ -246,3 +246,15 @@ VERSION 4.7.1 CHANGES
   Service interval and Next service (with miles to go). Vehicles that still have the older "Service due" values keep
   using them until the new fields are filled in (the form shows what was set).
 - Only vehicles.js, index.html and sw.js (version) changed. No Firestore rules change.
+
+VERSION 4.7.2 CHANGES
+- Vehicle page (admins): a collapsed "Past off-road periods and replacements (N)" list under Temporary replacements,
+  each with Remove. Before, only current and future ones were listed, so past (e.g. test) ones stayed on the month
+  board with no way to remove them in the app.
+- A temporary replacement whose vehicle has been deleted from the database is now ignored on the board, day view,
+  bookings and lists (it only appears in that admin list, to remove).
+- Month board (and day view) order now matches the old Vehicle Board: Peugeot Expert MH74 JYV, MH74 JZA, Kia Ceed,
+  Kia Sportage NBK, Kia Sportage LHM, Skoda Kodiaq, then any others by name. Admins can change it with the new
+  optional "Month board position" in Edit vehicle (1 = first column).
+- Vehicles home: the Workboard vehicles (Movanos, Hilux) are listed first; vehicles not in use stay at the bottom.
+- Only vehicles.js, index.html and sw.js (version) changed. No Firestore rules change.
