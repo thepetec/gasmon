@@ -226,3 +226,15 @@ VERSION 4.6.6 CHANGES
 - Rolled back the 4.6.5 "Return" button in "Your bookings": it duplicated the Return button in the "You have out"
   box (which shows vehicles out with the signed-in account). The 4.6.5 PM-until-17:30 timing stays.
 - Only vehicles.js, index.html and sw.js (version) changed. No Firestore rules change.
+
+VERSION 4.7 CHANGES
+- Gas monitoring: "Groundwater only" option. Shows just pipe height, depth to water, depth to base of well and notes;
+  the other readings are tucked under "Gas readings (not needed)" (still editable) and are exported as nm.
+- Set it on the project (Edit project > Readings at every hole), on a hole (its reading page > Readings at <hole>,
+  every visit) or on a visit (Visit details > Readings this visit, every hole). Groundwater only applies if the visit
+  or the hole says so; "Full gas" on a visit or hole overrides a groundwater-only project. Tap a choice again to clear it.
+- Groundwater-only holes count as complete with the three well readings, show "GW only" in the visit list, and say
+  "Groundwater only" in the spreadsheet comments (no pressure rise/fall note). Fresh air is marked not needed, and
+  exported as nm, when every hole on the visit is groundwater only.
+- New fields: projects.gasMode, projects.locations.<id>.readingMode, visits.readingMode. No Firestore rule changes.
+

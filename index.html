@@ -78,6 +78,10 @@ input:focus,textarea:focus{outline:none;border-color:var(--hv);box-shadow:0 0 0 
 .group-title{grid-column:1/-1;font-weight:750;font-size:16px;margin:6px 0 -4px;padding-top:10px;border-top:1px solid var(--line)}
 .group-title:first-child{border-top:0;padding-top:0;margin-top:0}
 .group-title .unit{font-size:14px}
+details.gwmore{grid-column:1/-1;border:1px dashed var(--line);border-radius:10px;padding:10px 12px;margin-top:6px}
+details.gwmore > summary{cursor:pointer;font-weight:700;color:var(--muted);font-size:15px;min-height:30px}
+details.gwmore[open] > summary{margin-bottom:10px}
+.gwnote{grid-column:1/-1;border-left:5px solid var(--hv);background:var(--bg);padding:8px 10px;border-radius:0 8px 8px 0;font-size:14px;margin:0}
 
 /* Segmented choices */
 .seg{display:flex;flex-wrap:wrap;gap:6px}
@@ -225,7 +229,7 @@ input.cell:focus{outline:none;border-color:var(--hv)}
 <script src="weather.js"></script>
 <script>
 "use strict";
-const APP_VERSION = "4.6.6"; // keep in step with CACHE in sw.js
+const APP_VERSION = "4.7"; // keep in step with CACHE in sw.js
 
 /* ---------- Settings ---------- */
 const FIREBASE_CONFIG = {
@@ -279,6 +283,29 @@ const LOC_GROUPS = [
     {k:"depthBase",label:"Depth to base of well",unit:"m",chips:["nm"]}]}
 ];
 const LOC_FIELDS = LOC_GROUPS.flatMap(g=>g.fields);
+/* Groundwater only: just pipe height, depth to water, depth to base of well and notes.
+   Can be set on the project (default for every hole), on a hole (every visit) or on a visit (every hole).
+   Groundwater only applies if the visit or the hole says so; "Full gas" on a visit or hole overrides a
+   groundwater-only project. Other readings are tucked away (still editable) and exported as "nm". */
+const GW_MODE = "Groundwater only", FULL_MODE = "Full gas", READ_MODES = [FULL_MODE, GW_MODE];
+const GW_KEYS = ["pipeHeight","depthWater","depthBase"];
+const GW_FIELDS = LOC_FIELDS.filter(f=>GW_KEYS.includes(f.k));
+function holeMode(p, locId){ return (p && p.locations && p.locations[locId] && p.locations[locId].readingMode) || ""; }
+function locModeWhy(v, p, locId){
+  const vm = (v && v.readingMode) || "", hm = holeMode(p, locId);
+  if(vm===GW_MODE) return {gw:true, why:"this visit"};
+  if(hm===GW_MODE) return {gw:true, why:"this hole"};
+  if(vm===FULL_MODE) return {gw:false, why:"this visit"};
+  if(hm===FULL_MODE) return {gw:false, why:"this hole"};
+  return {gw: !!(p && p.gasMode===GW_MODE), why:"the project"};
+}
+function isGw(v, p, locId){ return locModeWhy(v, p, locId).gw; }
+// Copy of a reading with blank gas readings written as "nm", for groundwater-only holes.
+function gwFill(r){ const c = {...r}; LOC_FIELDS.forEach(f=>{ if(!GW_KEYS.includes(f.k) && !filled(c[f.k])) c[f.k] = "nm"; }); return c; }
+function rOut(v, p, locId){ const r = reading(v, locId); return (r.status && r.status!=="Monitored") || !isGw(v, p, locId) ? r : gwFill(r); }
+// Fresh air isn't needed when every hole on the visit is groundwater only.
+function visitAllGw(v, p){ const ls = projLocs(p); return ls.length>0 && ls.every(l=>isGw(v, p, l.id)); }
+let locModeShown = "";
 const FRESH_FIELDS = [
   {k:"ch4",label:"Methane",unit:"% v/v",chips:GAS_CHIPS},
   {k:"co2",label:"Carbon dioxide",unit:"% v/v",chips:GAS_CHIPS},
@@ -555,9 +582,10 @@ function checkFresh(o){
   const x=num(o.o2); if(x!==null&&(x<20||x>21.5)&&!w.o2) w.o2="Fresh air oxygen is usually 20.5–21%. Check calibration.";
   return w;
 }
-function locStatus(r){
-  if(r.status && r.status!=="Monitored") return {n:LOC_FIELDS.length, total:LOC_FIELDS.length, warns:0, skipped:r.status};
-  const n=LOC_FIELDS.filter(f=>filled(r[f.k])).length; return {n, total:LOC_FIELDS.length, warns:Object.keys(checkLoc(r)).length};
+function locStatus(r, gw){
+  const fs = gw ? GW_FIELDS : LOC_FIELDS;
+  if(r.status && r.status!=="Monitored") return {n:fs.length, total:fs.length, warns:0, skipped:r.status, gw};
+  const n=fs.filter(f=>filled(r[f.k])).length; return {n, total:fs.length, warns:Object.keys(checkLoc(r)).length, gw};
 }
 
 /* ---------- Screen state ---------- */
@@ -582,6 +610,7 @@ function editTarget(k){
   if(cur.kind==="fresh") return {col:"visits", id:cur.visitId, path:"freshAir."+k};
   if(cur.kind==="loc"){
     if(k==="name") return {col:"projects", id:curVisit().projectNum, path:`locations.${cur.locId}.name`};
+    if(k==="holeMode") return {col:"projects", id:curVisit().projectNum, path:`locations.${cur.locId}.readingMode`};
     return {col:"visits", id:cur.visitId, path:`readings.${cur.locId}.${k}`};
   }
   if(cur.kind==="projedit") return {col:"projects", id:cur.projNum, path:k};
@@ -658,7 +687,7 @@ function refreshForm(){
     const v = el.dataset.k==="name" && cur.kind==="loc" ? ((curProject()||projects.get(curVisit().projectNum)).locations[cur.locId]||{}).name : getPath(o, el.dataset.k);
     if((el.value||"") !== String(v??"")) el.value = v ?? "";
   });
-  document.querySelectorAll("main .seg[data-set]").forEach(seg=>{ const val=o[seg.dataset.set] || SEG_DEFAULTS[seg.dataset.set] || ""; seg.querySelectorAll("button").forEach(b=>b.setAttribute("aria-pressed", String(b.dataset.val===val))); });
+  document.querySelectorAll("main .seg[data-set]").forEach(seg=>{ const val=(seg.dataset.set==="holeMode" ? holeMode(projects.get(curVisit().projectNum), cur.locId) : o[seg.dataset.set]) || SEG_DEFAULTS[seg.dataset.set] || ""; seg.querySelectorAll("button").forEach(b=>b.setAttribute("aria-pressed", String(b.dataset.val===val))); });
   paintWarnings(); paintProjWarnings();
   if(cur.kind==="drit") paintDrit();
   if(cur.kind==="perm") paintPerm();
@@ -671,6 +700,7 @@ function onData(){
   if(cur.kind==="rec" && !records.has(cur.recId)) return route();
   if(cur.kind==="perm" && !perms.has(cur.permId)) return route();
   if(cur.kind==="rec" && recFieldSig() !== recFieldsShown) return route(true); // fields added or removed elsewhere
+  if(cur.kind==="loc" && curVisit() && locModeSig() !== locModeShown){ const a=document.activeElement; if(!(a && a.matches && a.matches("main input, main textarea"))) return route(true); }
   if(["details","fresh","loc","projedit","drit","rec","perm"].includes(cur.kind) && document.querySelector("main [data-k]")) return refreshForm();
   if(cur.kind==="home" && $("#plist")) { $("#plist").innerHTML = projectListHTML(cur.mod); return; }
   const a = document.activeElement; if(a && a.matches && a.matches("main input, main textarea")) return; // don't interrupt typing
@@ -933,7 +963,7 @@ function renderProject(p){
   let h = projSummaryHTML(p, "gas", sched);
   h += `<h2>Visits</h2>`;
   h += vs.length ? `<div class="list">${vs.map(v=>{
-      const done = locs.filter(l=>locStatus(reading(v,l.id)).n===LOC_FIELDS.length).length, n = visitOrdinal(v), extra = pl && n>pl;
+      const done = locs.filter(l=>{ const s=locStatus(reading(v,l.id), isGw(v,p,l.id)); return s.n===s.total; }).length, n = visitOrdinal(v), extra = pl && n>pl;
       return `<a class="item" href="#/v/${v.id}">${visitTag(v,p)}<div class="main"><div class="title">${esc(fmtDate(v.datetime))}</div>
         <div class="sub">${extra?`Additional visit${v.visitNo?` (${esc(v.visitNo)})`:""} · `:pl&&v.visitNo?`${esc(v.visitNo)} visit · `:""}${esc(v.by||"–")} · ${done} of ${locs.length} locations complete</div></div><span class="chev">›</span></a>`; }).join("")}</div>`
     : `<div class="panel empty"><p class="muted">No visits yet.</p></div>`;
@@ -979,6 +1009,8 @@ function renderProjectEdit(p, mod){
   ${mod==="gas"?`<h2>Gas monitoring</h2><div class="panel"><div class="grid">
     <div class="field wide"><label for="f_gasVisitsPlanned">Visits scheduled <span class="unit">as quoted</span></label><input type="text" id="f_gasVisitsPlanned" data-k="gasVisitsPlanned" value="${esc(p.gasVisitsPlanned)}" inputmode="numeric" autocomplete="off" placeholder="e.g. 6">
       <p class="muted small" style="margin:4px 0 0">A guide only: visits show as 1/6, 2/6 and so on. Extra visits can still be added.</p><p class="warn" id="w_gasVisitsPlanned"></p></div>
+    <div class="field wide"><label>Readings at every hole</label>${segHTML("gasMode",READ_MODES,p.gasMode===GW_MODE?GW_MODE:FULL_MODE)}
+      <p class="muted small" style="margin:4px 0 0">Groundwater only shows just pipe height, depth to water, depth to base of well and notes. Single holes or visits can be set differently on their own pages.</p></div>
   </div></div>`:""}
   <h2>Status</h2><div class="panel"><p class="small">${done?`${What} on this project ${mod==="gas"?"is":"are"} marked completed and hidden from the ongoing list. Nothing has been deleted.`:`Mark ${what} completed to hide the project from the ongoing list. Nothing is deleted and it can be reopened. Other tools are not affected.`}</p>
     <button class="btn ${done?"":"primary"} block" data-act="toggle-project-done">${done?`Reopen ${what}`:`Mark ${what} completed`}</button></div>`;
@@ -1018,12 +1050,13 @@ function renderVisit(v){
       <dt>Visit</dt><dd>${esc(v.visitNo||"–")}</dd><dt>Date</dt><dd>${esc(fmtDate(v.datetime))}</dd>
       <dt>By</dt><dd>${esc(v.by||"–")}</dd><dt>Instrument</dt><dd>${esc(inst||"–")}</dd><dt>Weather</dt><dd>${esc(weather||"–")}</dd></dl>
       <a class="btn block" href="#/v/${v.id}/details">Edit visit details</a></div>`;
-  const fa = v.freshAir||{}, fw = Object.keys(checkFresh(fa)).length, fn = FRESH_FIELDS.filter(f=>filled(fa[f.k])).length;
-  h += `<h2>Readings</h2><div class="list">
-    <a class="item" href="#/v/${v.id}/fresh"><span class="tag fresh">Fresh air</span><div class="main"><div class="sub">${fn} of ${FRESH_FIELDS.length} filled${fw?` · <span class="pill warn-p">${fw} to check</span>`:""}</div>
-    <div class="prog"><i style="width:${fn/FRESH_FIELDS.length*100}%"></i></div></div><span class="chev">›</span></a>`;
-  h += locs.map(l=>{ const r=reading(v,l.id), s=locStatus(r);
-    return `<a class="item" href="#/v/${v.id}/l/${l.id}"><span class="tag">${esc(l.name)}</span><div class="main"><div class="sub">${s.skipped?esc(s.skipped):(s.n===s.total?"Complete":`${s.n} of ${s.total} filled`)}${s.warns?` · <span class="pill warn-p">${s.warns} to check</span>`:""}</div>
+  const fa = v.freshAir||{}, fw = Object.keys(checkFresh(fa)).length, fn = FRESH_FIELDS.filter(f=>filled(fa[f.k])).length, allGw = visitAllGw(v, p);
+  const nGw = locs.filter(l=>isGw(v,p,l.id)).length;
+  h += `<h2>Readings</h2>${nGw?`<p class="muted small" style="margin:0 2px 8px">${allGw?"Groundwater only at every hole":`Groundwater only at ${nGw} of ${locs.length} holes`}. Change it in visit details, on a hole's page or in Edit project.</p>`:""}<div class="list">
+    <a class="item" href="#/v/${v.id}/fresh"${allGw&&!fn?' style="opacity:.6"':""}><span class="tag fresh">Fresh air</span><div class="main"><div class="sub">${allGw&&!fn?"Not needed for groundwater only (exported as nm)":`${fn} of ${FRESH_FIELDS.length} filled`}${fw?` · <span class="pill warn-p">${fw} to check</span>`:""}</div>
+    ${allGw&&!fn?"":`<div class="prog"><i style="width:${fn/FRESH_FIELDS.length*100}%"></i></div>`}</div><span class="chev">›</span></a>`;
+  h += locs.map(l=>{ const r=reading(v,l.id), s=locStatus(r, isGw(v,p,l.id));
+    return `<a class="item" href="#/v/${v.id}/l/${l.id}"><span class="tag">${esc(l.name)}</span><div class="main"><div class="sub">${s.gw?`<span class="pill ok-p">GW only</span> `:""}${s.skipped?esc(s.skipped):(s.n===s.total?"Complete":`${s.n} of ${s.total} filled`)}${s.warns?` · <span class="pill warn-p">${s.warns} to check</span>`:""}</div>
       <div class="prog"><i style="width:${s.n/s.total*100}%"></i></div></div><span class="chev">›</span></a>`; }).join("");
   h += `</div>`;
   h += `<h2>Add locations</h2><div class="panel"><div class="addrow"><input type="text" id="addLoc" placeholder="e.g. WS01, WS04, BH2" autocapitalize="characters" autocomplete="off" aria-label="Location names" enterkeyhint="done"><button class="btn hv" data-act="add-loc">Add</button></div>
@@ -1048,6 +1081,8 @@ function renderDetails(v){
     <div class="field wide"><label for="f_datetime">Date and time of monitoring</label><input id="f_datetime" data-k="datetime" type="datetime-local" value="${esc(v.datetime)}"></div>
     ${t("by","Fieldwork by",'autocomplete="name"')}
     <div class="field wide"><label>Visit number${plannedVisits(p)?` <span class="unit">${plannedVisits(p)} scheduled</span>`:""}</label>${segHTML("visitNo",VISIT_NOS,v.visitNo)}<p class="warn" id="w_visitNo">${dup?`Another visit on this project is also marked ${esc(v.visitNo)}.`:""}</p></div>
+    <div class="field wide"><label>Readings this visit</label>${segHTML("readingMode",READ_MODES,v.readingMode)}
+      <p class="muted small" style="margin:4px 0 0">${v.readingMode?`Set for every hole on this visit. Tap ${esc(v.readingMode)} again to go back to the project and hole settings.`:`Not set, so each hole follows its own or the project's setting (${p&&p.gasMode===GW_MODE?"groundwater only":"full gas"}).`}</p></div>
     <div class="field wide"><label>Atmospheric pressure during monitoring</label>${segHTML("pressureTrend",TRENDS,v.pressureTrend||"Steady")}</div>
     <div class="field wide"><label>Instrument</label>${segHTML("instrument",INSTRUMENTS,v.instrument)}</div>
     <div class="field wide" id="instOther" ${v.instrument==="Other"?"":"hidden"}><label for="f_instrumentOther">Other instrument</label><input id="f_instrumentOther" data-k="instrumentOther" type="text" value="${esc(v.instrumentOther)}"></div>
@@ -1088,22 +1123,39 @@ function renderFresh(v){
     <div style="margin-top:14px"><a class="btn block" href="#/v/${v.id}">Done</a></div>`;
   paintWarnings();
 }
+function locModeSig(){ const v=curVisit(), p=v&&projects.get(v.projectNum); return JSON.stringify([v&&v.readingMode, holeMode(p,cur.locId), p&&p.gasMode]); }
 function renderLoc(v, locId){
   const p = projects.get(v.projectNum), l = p.locations[locId];
   cur={kind:"loc", visitId:v.id, projNum:v.projectNum, locId};
   bar(l.name, `#/v/${v.id}`, "gas");
   const locs = projLocs(p), i = locs.findIndex(x=>x.id===locId), prev=locs[i-1], next=locs[i+1];
-  const r = reading(v, locId), skipped = r.status && r.status!=="Monitored";
+  const r = reading(v, locId), skipped = r.status && r.status!=="Monitored", mw = locModeWhy(v, p, locId), hm = holeMode(p, locId);
+  locModeShown = locModeSig();
   let h = `<div class="panel"><div class="grid">
     <div class="field wide"><label for="f_name">Location</label><input id="f_name" data-k="name" type="text" value="${esc(l.name)}" autocapitalize="characters" autocomplete="off"></div>
     <div class="field wide"><label>Status this visit</label>${segHTML("status",LOC_STATUS,r.status||"Monitored")}</div>
     <div class="grid wide" id="locFields" style="${skipped?"opacity:.45":""}">`;
-  for(const g of LOC_GROUPS){
-    h += `<div class="group-title">${esc(g.title)}${g.unit?` <span class="unit">${esc(g.unit)}</span>`:""}</div>`;
-    h += g.fields.map(f=>fieldHTML(f, r, prevValue(v, locId, f.k))).join("");
+  if(mw.gw){
+    h += `<p class="gwnote"><b>Groundwater only</b> (set on ${mw.why}). Gas readings are tucked away below and go in the spreadsheets as nm.</p>`;
+    h += `<div class="group-title">Well <span class="unit">m</span></div>` + GW_FIELDS.map(f=>fieldHTML(f, r, prevValue(v, locId, f.k))).join("");
+    const extra = LOC_FIELDS.filter(f=>!GW_KEYS.includes(f.k) && filled(r[f.k])).length;
+    h += `<details class="gwmore"><summary>Gas readings (not needed)${extra?` · ${extra} entered`:""}</summary><div class="grid">`;
+    for(const g of LOC_GROUPS){
+      const fs = g.fields.filter(f=>!GW_KEYS.includes(f.k)); if(!fs.length) continue;
+      h += `<div class="group-title">${esc(g.title)}${g.unit?` <span class="unit">${esc(g.unit)}</span>`:""}</div>` + fs.map(f=>fieldHTML(f, r, prevValue(v, locId, f.k))).join("");
+    }
+    h += `</div></details>`;
+  } else {
+    for(const g of LOC_GROUPS){
+      h += `<div class="group-title">${esc(g.title)}${g.unit?` <span class="unit">${esc(g.unit)}</span>`:""}</div>`;
+      h += g.fields.map(f=>fieldHTML(f, r, prevValue(v, locId, f.k))).join("");
+    }
   }
   h += `</div><div class="group-title">Notes</div><div class="field wide"><label for="f_notes" class="muted small" style="font-weight:500">Damage to tap, well or cover, open tap, pressure change, flow variation, anything else that could affect results.</label>
-    <textarea id="f_notes" data-k="notes" rows="4">${esc(r.notes)}</textarea></div>`;
+    <textarea id="f_notes" data-k="notes" rows="4">${esc(r.notes)}</textarea></div>
+    <div class="group-title">Readings at ${esc(l.name)} <span class="unit">every visit</span></div>
+    <div class="field wide">${segHTML("holeMode",READ_MODES,hm)}
+      <p class="muted small" style="margin:4px 0 0">${hm?`Set for this hole. Tap ${esc(hm)} again to follow the project setting.`:`Not set, so this hole follows the project (${p.gasMode===GW_MODE?"groundwater only":"full gas"}).`}${v.readingMode?` This visit is set to ${esc(v.readingMode.toLowerCase())} in visit details${v.readingMode===GW_MODE||hm!==GW_MODE?", which takes priority":""}.`:""}</p></div>`;
   h += `</div></div><div style="margin-top:18px">${sliderHTML(`Slide to remove ${l.name} from project`,"del-loc")}</div>
     <p class="muted small" style="margin-top:6px">Removing hides it from this and future visits. Readings already taken are kept.</p>`;
   $("#app").innerHTML = h + `<nav class="footer-nav">
@@ -1205,14 +1257,14 @@ const XLSX_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.s
 const DATA_COLS = ["Location","Status","Atmospheric pressure (mb)","Pressure trend","Flow peak (l/hr)","Flow steady (l/hr)","CH4 peak (% v/v)","CH4 steady (% v/v)","CO2 peak (% v/v)","CO2 steady (% v/v)","Min O2 (% v/v)","H2S (ppm)","CO (ppm)","VOCs / PID (ppm)","Monitoring duration (mins)","Pipe/casing height (m)","Depth to water (m)","Depth to base of well (m)","Notes"];
 const META_COLS = ["Project number","Site","Visit number","Date / time","Fieldwork by","Instrument","Weather","Air temp (°C)","Readings relative to"];
 function visitMeta(v, p){ return [p.fullNo, p.site||"", v.visitNo||"", v.datetime||"", v.by||"", instText(v), weatherText(v), cellVal(v.airTemp), v.relativeTo||""]; }
-function freshRow(v){ const fa=v.freshAir||{}, o=k=>readingOut(k, fa[k], v.instrument); return ["Fresh air","","","","","",o("ch4"),"",o("co2"),"",o("o2"),o("h2s"),o("co"),o("voc"),"","","","",""]; }
-function locRow(name, r, v){ const vals=LOC_FIELDS.map(f=>readingOut(f.k, r[f.k], v&&v.instrument)); return [name, r.status&&r.status!=="Monitored"?r.status:"", vals[0], (v&&v.pressureTrend)||"Steady", ...vals.slice(1), r.notes||""]; }
+function freshRow(v){ const p=projects.get(v.projectNum), gw=p&&visitAllGw(v,p), fa=v.freshAir||{}, o=k=>{ const x=readingOut(k, fa[k], v.instrument); return gw&&x==="" ? "nm" : x; }; return ["Fresh air","","","","","",o("ch4"),"",o("co2"),"",o("o2"),o("h2s"),o("co"),o("voc"),"","","","",""]; }
+function locRow(name, r, v, gw){ const vals=LOC_FIELDS.map(f=>readingOut(f.k, r[f.k], v&&v.instrument)); return [name, r.status&&r.status!=="Monitored"?r.status:"", vals[0], gw?"nm":(v&&v.pressureTrend)||"Steady", ...vals.slice(1), r.notes||""]; }
 function dataSheet(rows){ const ws=XLSX.utils.aoa_to_sheet([[...META_COLS,...DATA_COLS], ...rows]); ws["!cols"]=[...META_COLS,...DATA_COLS].map(c=>({wch:Math.max(12,Math.min(30,c.length+2))})); return ws; }
 function buildVisitWorkbook(v, p){
   const header = [["GAS AND GROUNDWATER MONITORING RECORD"],[],
     ["Project number",p.fullNo],["Site",p.site||""],["Date / time",fmtDate(v.datetime)],["Visit number",v.visitNo||""],["Fieldwork by",v.by||""],
     ["Instrument",instText(v)],["Weather",weatherText(v)],["Recent weather",v.recentWeather||""],["Air temp (°C)",cellVal(v.airTemp)],["Readings relative to",v.relativeTo||""],[]];
-  const rows = [freshRow(v), ...projLocs(p).map(l=>locRow(l.name, reading(v,l.id), v))];
+  const rows = [freshRow(v), ...projLocs(p).map(l=>locRow(l.name, rOut(v,p,l.id), v, isGw(v,p,l.id)))];
   const ws1 = XLSX.utils.aoa_to_sheet([...header, DATA_COLS, ...rows]);
   ws1["!cols"] = [{wch:22},...DATA_COLS.slice(1,-1).map(()=>({wch:13})),{wch:50}];
   const wb = XLSX.utils.book_new();
@@ -1229,11 +1281,12 @@ function buildProjectWorkbook(p){
     const aoa = [["GROUND GAS AND GROUNDWATER MONITORING DATA"],["Project Number:",p.fullNo],["Project Name:",p.site||"","","Date:",toDate(new Date())],["Exploratory Hole Location",l.name],[],
       ["Return Visit #","Monitoring Date","Atmospheric Pressure (mb)","Methane (% v/v)","Methane (% LEL)","Carbon Dioxide (% v/v)","Oxygen (% v/v)","Flow Rate (l/hr)","H2S (ppm)","CO (ppm)","VOC (ppm)","Water Level (mbgl)","Base of Well (mbgl)","Weather Conditions","Comments / Pressure Rise or Fall"]];
     for(const v of vs){
-      const r = reading(v, l.id), skipped = r.status && r.status!=="Monitored";
+      const r = rOut(v, p, l.id), skipped = r.status && r.status!=="Monitored", gw = isGw(v, p, l.id);
       const comments = [];
       if(skipped) comments.push(r.status);
-      if(!skipped && v.pressureTrend==="Falling") comments.push("Falling pressure");
-      if(!skipped && v.pressureTrend==="Rising") comments.push("Rising pressure");
+      if(!skipped && gw) comments.push("Groundwater only");
+      if(!skipped && !gw && v.pressureTrend==="Falling") comments.push("Falling pressure");
+      if(!skipped && !gw && v.pressureTrend==="Rising") comments.push("Rising pressure");
       // Readings taken from top of pipe are converted to below ground level by taking off the pipe height.
       const fromTop = v.relativeTo==="Top of pipe", ph = num(r.pipeHeight);
       const bgl = val => { if(!fromTop) return cellVal(val); const d=num(val); return (d===null||ph===null) ? cellVal(val) : Math.round((d-ph)*100)/100; };
@@ -1242,7 +1295,7 @@ function buildProjectWorkbook(p){
       const o = k => readingOut(k, r[k], v.instrument);
       aoa.push([(v.visitNo||"?")+" visit", toDate(v.datetime), skipped?"":o("pressure"), skipped?"":o("ch4Peak"), skipped?"":lel(tidyReading("ch4Peak",r.ch4Peak)), skipped?"":o("co2Peak"), skipped?"":o("o2Min"), skipped?"":o("flowPeak"),
         skipped?"":o("h2s"), skipped?"":o("co"), skipped?"":o("voc"), skipped?"":bgl(r.depthWater), skipped?"":bgl(r.depthBase), weatherText(v), comments.join(". ")]);
-      allRows.push([...visitMeta(v,p), ...locRow(l.name, r, v)]);
+      allRows.push([...visitMeta(v,p), ...locRow(l.name, r, v, gw)]);
     }
     aoa.push([],["Instruments Used:",insts],["Methane, carbon dioxide and flow are peak readings. nm = not measured."]);
     const ws = XLSX.utils.aoa_to_sheet(aoa, {cellDates:true, dateNF:"dd/mm/yyyy"});
@@ -1278,13 +1331,14 @@ async function buildGGT012Files(p){
       const label = VISIT_NOS[i]+" visit";
       // Gaps (e.g. a visit done on paper) keep their row, labelled, ready to fill in by hand.
       if(!v) return i<lastUsed ? {C:label} : {};
-      const r = reading(v,l.id), skipped = r.status && r.status!=="Monitored";
+      const r = rOut(v,p,l.id), skipped = r.status && r.status!=="Monitored", gw = isGw(v,p,l.id);
       insts.add(INSTRUMENT_TEMPLATE[v.instrument] || instText(v));
       if(filled(r.notes)) remarks.push(`${label}: ${r.notes.trim()}`);
       if(skipped) return {C:label, D:excelDate(v.datetime), Q:r.status};
       const c = [];
-      if(v.pressureTrend==="Falling") c.push("Falling pressure");
-      if(v.pressureTrend==="Rising") c.push("Rising pressure");
+      if(gw) c.push("Groundwater only");
+      else if(v.pressureTrend==="Falling") c.push("Falling pressure");
+      else if(v.pressureTrend==="Rising") c.push("Rising pressure");
       if(v.relativeTo==="Top of pipe" && num(r.pipeHeight)===null && (isNum(r.depthWater)||isNum(r.depthBase))) c.push("Depths from top of pipe (no pipe height)");
       const N = bglValue(v,r,r.depthWater), O = bglValue(v,r,r.depthBase);
       [N,O].forEach(x=>{ if(typeof x==="number") waterMax=Math.max(waterMax,x); });
@@ -1717,12 +1771,15 @@ document.addEventListener("click", e=>{
     flush(); paintWarnings(); return; }
   const segBtn = e.target.closest(".seg[data-set] button");
   if(segBtn){ const seg=segBtn.parentElement, k=seg.dataset.set, o=curObj(); if(!o) return;
-    let val = (o[k]===segBtn.dataset.val) ? "" : segBtn.dataset.val;
+    const was = k==="holeMode" ? holeMode(projects.get(curVisit().projectNum), cur.locId) : o[k];
+    let val = (was===segBtn.dataset.val) ? "" : segBtn.dataset.val;
+    if(k==="gasMode" && !val) val = FULL_MODE;
     if(!val && SEG_DEFAULTS[k]) val=SEG_DEFAULTS[k];
     applyEdit(k, val); flush();
     seg.querySelectorAll("button").forEach(b=>b.setAttribute("aria-pressed", String(b.dataset.val===val)));
     if(k==="instrument"){ const x=$("#instOther"); if(x) x.hidden = val!=="Other"; }
     if(k==="status"){ const f=$("#locFields"); if(f) f.style.opacity = val==="Monitored" ? "" : ".45"; }
+    if(k==="holeMode" || k==="readingMode" || k==="gasMode"){ route(true); return; }
     if(k==="visitNo"){ const dup=projVisits(cur.projNum).filter(x=>x.id!==cur.visitId && x.visitNo && x.visitNo===val).length; $("#w_visitNo").textContent = dup?`Another visit on this project is also marked ${val}.`:""; }
     return; }
   const btn = e.target.closest("[data-act]"); if(!btn) return;
