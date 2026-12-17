@@ -34,7 +34,8 @@ const TYPES = ["Pool", "Workboard", "Replacement"];   // Replacement: a temporar
 const DUE_SOON_DAYS = 30;
 const SERVICE_SOON_MILES = 500;
 const SERVICE_SOON_DAYS = 14;   // "Service due" shows 2 weeks before the yearly date (4.7.1)
-const SERVICE_MONTHS = 12;      // a service is due 12 months after the last one
+const SERVICE_MONTHS = 12;      // default: a service is due 12 months after the last one (per vehicle from 4.7.3)
+function serviceMonths(it){ return filled(it.serviceIntervalMonths) ? Number(it.serviceIntervalMonths) : SERVICE_MONTHS; }
 const LEASE_WARN_MILES = 5000;   // lease vehicles: a notice shows this many miles before the lease mileage limit (4.6.1)  // "Service due" shows this many miles before the service mileage
 
 // The fleet as on the Vehicle Board (December 2026), plus the Workboard vehicles. Offered to admins once,
@@ -236,7 +237,7 @@ function dueFlag(label, date){
 // Next service (4.7.1): 12 months after the last service, or at last service mileage + service interval,
 // whichever comes first. Vehicles still holding the older "Service due" date/miles use those until updated.
 function addMonthsDay(s, n){ const [y,m,d] = String(s).split("-").map(Number); if(!y) return ""; const dt = new Date(y, m-1+n, d, 12); if(dt.getDate()!==d) dt.setDate(0); return ymd(dt); }
-function nextServiceDate(it){ return filled(it.lastService) ? addMonthsDay(it.lastService, SERVICE_MONTHS) : (filled(it.serviceDue) ? it.serviceDue : ""); }
+function nextServiceDate(it){ return filled(it.lastService) ? addMonthsDay(it.lastService, serviceMonths(it)) : (filled(it.serviceDue) ? it.serviceDue : ""); }
 function nextServiceMiles(it){
   if(filled(it.lastServiceMiles) && filled(it.serviceIntervalMiles)) return Number(it.lastServiceMiles) + Number(it.serviceIntervalMiles);
   return filled(it.serviceDueMiles) ? Number(it.serviceDueMiles) : null;
@@ -422,7 +423,7 @@ function renderItem(id){
     ${row("Mileage", lastMiles(id)!==null ? `${esc(miles(lastMiles(id)))} <span class="muted small" style="font-weight:500">${esc(fmtWhen(stateOf(id).mileageAt))}</span>` : `<span class="muted" style="font-weight:500">Set by its first trip in the app</span>`)}
     ${row("MOT due", filled(it.motDue) ? esc(fmtDay(it.motDue)) : none)}
     ${filled(it.lastService) || filled(it.lastServiceMiles) ? row("Last service", [filled(it.lastService)?esc(fmtDay(it.lastService)):"", filled(it.lastServiceMiles)?"at "+esc(miles(Number(it.lastServiceMiles)))+" miles":""].filter(Boolean).join(" ")) : ""}
-    ${filled(it.serviceIntervalMiles) ? row("Service interval", esc(miles(Number(it.serviceIntervalMiles)))+" miles or 12 months") : ""}
+    ${filled(it.serviceIntervalMiles) || filled(it.lastService) ? row("Service interval", [filled(it.serviceIntervalMiles) ? esc(miles(Number(it.serviceIntervalMiles)))+" miles" : "", serviceMonths(it)+" months"].filter(Boolean).join(" or ")) : ""}
     ${row("Next service", [nextServiceDate(it)?esc(fmtDay(nextServiceDate(it))):"", nextServiceMiles(it)!==null?esc(miles(nextServiceMiles(it)))+" miles"+(serviceLeft(it)!==null ? ` <span class="muted small" style="font-weight:500">(${serviceLeft(it)>0 ? `${esc(miles(serviceLeft(it)))} to go` : `${esc(miles(-serviceLeft(it)))} over`})</span>` : ""):""].filter(Boolean).join(" or ") || none)}
     ${filled(it.leaseMiles) ? row("Lease limit", esc(miles(Number(it.leaseMiles)))+" miles"+(leaseLeft(it)!==null ? ` <span class="muted small" style="font-weight:500">(${leaseLeft(it)>0 ? `${esc(miles(leaseLeft(it)))} to go` : `${esc(miles(-leaseLeft(it)))} over`})</span>` : "")) : ""}
   </dl></div>`;
@@ -576,8 +577,8 @@ function delReplacement(id, rid){
 }
 
 /* Add / edit form. Kept in "draft" until Save, so a sync update can't wipe it. */
-function blankDraft(){ return {type:"Pool", name:"", reg:"", notes:"", priorityFor:"", lastResort:false, availableUntil:"", motDue:"", lastService:"", lastServiceMiles:"", serviceIntervalMiles:"", leaseMiles:"", boardOrder:"", active:true, offRoad:false, offRoadNote:"", correctMiles:""}; }
-function draftFrom(it){ const d = blankDraft(); for(const k of Object.keys(d)) if(it[k]!==undefined && it[k]!==null) d[k] = it[k]; for(const k of ["lastServiceMiles","serviceIntervalMiles","boardOrder"]) d[k] = filled(it[k]) ? String(it[k]) : ""; d.leaseMiles = filled(it.leaseMiles) ? String(it.leaseMiles) : ""; d.correctMiles = ""; return d; }
+function blankDraft(){ return {type:"Pool", name:"", reg:"", notes:"", priorityFor:"", lastResort:false, availableUntil:"", motDue:"", lastService:"", lastServiceMiles:"", serviceIntervalMiles:"", serviceIntervalMonths:"", leaseMiles:"", boardOrder:"", active:true, offRoad:false, offRoadNote:"", correctMiles:""}; }
+function draftFrom(it){ const d = blankDraft(); for(const k of Object.keys(d)) if(it[k]!==undefined && it[k]!==null) d[k] = it[k]; for(const k of ["lastServiceMiles","serviceIntervalMiles","serviceIntervalMonths","boardOrder"]) d[k] = filled(it[k]) ? String(it[k]) : ""; d.leaseMiles = filled(it.leaseMiles) ? String(it.leaseMiles) : ""; d.correctMiles = ""; return d; }
 function segHTML(key, opts, val){
   return `<div class="seg" role="group" data-vseg="${key}">${opts.map(([v,l])=>`<button type="button" data-val="${esc(v)}" aria-pressed="${String(v)===String(val)}">${esc(l)}</button>`).join("")}</div>`;
 }
@@ -604,7 +605,9 @@ function renderEdit(id){
     ${date("lastService","Last service")}
     <div class="field wide"><label for="v_lastServiceMiles">Last service mileage <span class="unit">miles, optional</span></label><input type="text" id="v_lastServiceMiles" data-vk="lastServiceMiles" inputmode="numeric" value="${esc(d.lastServiceMiles)}" autocomplete="off"></div>
     <div class="field wide"><label for="v_serviceIntervalMiles">Service interval <span class="unit">miles, e.g. 10000</span></label><input type="text" id="v_serviceIntervalMiles" data-vk="serviceIntervalMiles" inputmode="numeric" value="${esc(d.serviceIntervalMiles)}" autocomplete="off">
-      <p class="muted small" style="margin:4px 0 0">The next service is due 12 months after the last one, or at last service mileage + interval, whichever comes first. "Service due" shows from 2 weeks or ${esc(miles(SERVICE_SOON_MILES))} miles before.${it && (filled(it.serviceDue) || filled(it.serviceDueMiles)) && !filled(d.lastService) && !filled(d.lastServiceMiles) ? ` Previously set: service due ${esc([filled(it.serviceDue)?fmtDay(it.serviceDue):"", filled(it.serviceDueMiles)?miles(Number(it.serviceDueMiles))+" miles":""].filter(Boolean).join(" or "))} (used until you fill these in).` : ""}</p></div>
+    </div>
+    <div class="field wide"><label for="v_serviceIntervalMonths">Service interval <span class="unit">months; blank = 12</span></label><input type="text" id="v_serviceIntervalMonths" data-vk="serviceIntervalMonths" inputmode="numeric" value="${esc(d.serviceIntervalMonths)}" autocomplete="off" placeholder="12">
+      <p class="muted small" style="margin:4px 0 0">The next service is due this many months after the last one, or at last service mileage + interval, whichever comes first. "Service due" shows from 2 weeks or ${esc(miles(SERVICE_SOON_MILES))} miles before.${it && (filled(it.serviceDue) || filled(it.serviceDueMiles)) && !filled(d.lastService) && !filled(d.lastServiceMiles) ? ` Previously set: service due ${esc([filled(it.serviceDue)?fmtDay(it.serviceDue):"", filled(it.serviceDueMiles)?miles(Number(it.serviceDueMiles))+" miles":""].filter(Boolean).join(" or "))} (used until you fill these in).` : ""}</p></div>
     <div class="field wide"><label for="v_boardOrder">Month board position <span class="unit">optional; 1 = first column</span></label><input type="text" id="v_boardOrder" data-vk="boardOrder" inputmode="numeric" value="${esc(d.boardOrder)}" autocomplete="off">
       <p class="muted small" style="margin:4px 0 0">Order on the month board and day view. Leave blank for the usual order (as on the old Vehicle Board, Experts first).</p></div>
     <div class="field wide"><label for="v_leaseMiles">Lease mileage limit <span class="unit">miles, lease vehicles only, e.g. 80000</span></label><input type="text" id="v_leaseMiles" data-vk="leaseMiles" inputmode="numeric" value="${esc(d.leaseMiles)}" autocomplete="off">
@@ -630,7 +633,7 @@ function cleanDraft(d){
   return {kind:"vehicle", type:TYPES.includes(d.type)?d.type:"Pool", name:String(d.name||"").trim(), reg:normReg(d.reg),
     notes:String(d.notes||"").trim(), priorityFor:String(d.priorityFor||"").trim().toUpperCase(), lastResort:!!d.lastResort,
     availableUntil:d.availableUntil||"", motDue:d.motDue||"", lastService:d.lastService||"",
-    lastServiceMiles:num(d.lastServiceMiles), serviceIntervalMiles:num(d.serviceIntervalMiles), boardOrder:num(d.boardOrder), leaseMiles: /^\d+$/.test(lease) ? Number(lease) : null, active:d.active!==false,
+    lastServiceMiles:num(d.lastServiceMiles), serviceIntervalMiles:num(d.serviceIntervalMiles), serviceIntervalMonths:num(d.serviceIntervalMonths), boardOrder:num(d.boardOrder), leaseMiles: /^\d+$/.test(lease) ? Number(lease) : null, active:d.active!==false,
     offRoad:!!d.offRoad, offRoadNote:String(d.offRoadNote||"").trim().slice(0,120)};
 }
 function saveDraft(){
@@ -640,6 +643,7 @@ function saveDraft(){
   if(!v.name) return fail("Give the vehicle a name, e.g. Kia Sportage.");
   if(!v.reg) return fail("Enter the registration.");
   if(filled(draft.lastServiceMiles) && v.lastServiceMiles===null) return fail("Last service mileage should be a whole number, e.g. 45200.");
+  if(filled(draft.serviceIntervalMonths) && !(v.serviceIntervalMonths>=1 && v.serviceIntervalMonths<=60)) return fail("The service interval in months should be a whole number from 1 to 60, e.g. 24.");
   if(filled(draft.boardOrder) && v.boardOrder===null) return fail("Month board position should be a whole number, e.g. 1.");
   if(filled(draft.serviceIntervalMiles) && v.serviceIntervalMiles===null) return fail("The service interval should be a whole number of miles, e.g. 10000.");
   if(v.lastService && v.lastService > todayStr()) return fail("The last service date is in the future.");
@@ -661,7 +665,7 @@ function saveDraft(){
     writeState(it.id, {mileage:cm, mileageAt:nowISO(), mileageBy:me(), mileageSource:"correction"});
   }
   const changes = {};
-  for(const [k,val] of Object.entries(v)){ const old = it[k] ?? (typeof val==="boolean" ? (k==="active") : (["serviceDueMiles","leaseMiles","lastServiceMiles","serviceIntervalMiles","boardOrder"].includes(k) ? null : "")); if(old!==val) changes[k] = val; }
+  for(const [k,val] of Object.entries(v)){ const old = it[k] ?? (typeof val==="boolean" ? (k==="active") : (["serviceDueMiles","leaseMiles","lastServiceMiles","serviceIntervalMiles","serviceIntervalMonths","boardOrder"].includes(k) ? null : "")); if(old!==val) changes[k] = val; }
   draft = null;
   if(Object.keys(changes).length){ writeItem(it.id, changes, false); H.toast("Saved"); }
   location.hash = `#/veh/v/${it.id}`;

@@ -229,7 +229,7 @@ input.cell:focus{outline:none;border-color:var(--hv)}
 <script src="weather.js"></script>
 <script>
 "use strict";
-const APP_VERSION = "4.7.2"; // keep in step with CACHE in sw.js
+const APP_VERSION = "4.7.3"; // keep in step with CACHE in sw.js
 
 /* ---------- Settings ---------- */
 const FIREBASE_CONFIG = {
@@ -372,9 +372,9 @@ const MODS = {gas:{label:"Gas monitoring", home:"#/gas", proj:n=>`#/p/${n}`}, dr
   perm:{label:"Falling/Constant Head tests", home:"#/perm", proj:n=>`#/hp/${n}`}};
 // Every tool on the launcher, grouped by team. MODS (above) is only the project-based tools.
 // Teams: each person picks one; their team's tools come first and other teams' tools are folded away.
-const TOOLS = [{id:"gas", group:"SI"}, {id:"drit", group:"SI"}, {id:"rec", group:"SI"}, {id:"perm", group:"SI"}, {id:"veh", group:"All"}];
+const TOOLS = [{id:"gas", group:"SI"}, {id:"drit", group:"SI"}, {id:"rec", group:"Misc"}, {id:"perm", group:"SI"}, {id:"veh", group:"All"}];
 const TEAMS = ["SI", "Eco", "Admin"];
-const GROUP_TITLES = {All:"Tools for all staff", SI:"SI tools", Eco:"Eco tools", Admin:"Admin tools"};
+const GROUP_TITLES = {All:"Tools for all staff", SI:"SI tools", Eco:"Eco tools", Admin:"Admin tools", Misc:"Misc tools"};   // Misc: shown to everyone, after the team's tools (4.7.3)
 function plannedVisits(p){ const n = parseInt(String(p && p.gasVisitsPlanned || "").trim(), 10); return n>0 && n<100 ? n : 0; }
 // A visit's place in the sequence: its visit number if it has one, otherwise its order by date.
 function visitOrdinal(v){ const i = VISIT_NOS.indexOf(v.visitNo); if(i>=0) return i+1; return projVisits(v.projectNum).findIndex(x=>x.id===v.id) + 1; }
@@ -807,12 +807,13 @@ function renderLauncher(){
   const team = myStaff && TEAMS.includes(myStaff.team) ? myStaff.team : "";
   if(staffState==="ok" && (!team || pickTeam)) h += teamPickHTML(team);
   const groupHTML = g => TOOLS.filter(t=>t.group===g).map(t=>tiles[t.id]).join("");
-  const siNote = `<p class="muted small" style="margin-top:12px">Projects are shared between the SI tools. Each tool keeps its own records and its own completed list.</p>`;
+  const siNote = `<p class="muted small" style="margin-top:12px">Projects are shared between the SI tools and Field records. Each tool keeps its own records and its own completed list.</p>`;
   if(!team){
     // No team picked yet: everything, open. Vehicles (for all staff) comes first for everyone (4.6).
-    for(const g of ["All","SI"]) h += `<h2>${GROUP_TITLES[g]}</h2><div class="tiles">${groupHTML(g)}</div>` + (g==="SI" ? siNote : "");
+    for(const g of ["All","SI","Misc"]){ const t = groupHTML(g); if(t) h += `<h2>${GROUP_TITLES[g]}</h2><div class="tiles">${t}</div>` + (g==="SI" ? siNote : ""); }
   } else {
-    for(const g of ["All", team]){ const t = groupHTML(g); if(t) h += `<h2>${GROUP_TITLES[g]}</h2><div class="tiles">${t}</div>` + (g==="SI" ? siNote : ""); }
+    // Vehicles first, then the team's own tools, then Misc tools for everyone (4.7.3).
+    for(const g of ["All", team, "Misc"]){ const t = groupHTML(g); if(t) h += `<h2>${GROUP_TITLES[g]}</h2><div class="tiles">${t}</div>` + (g==="SI" ? siNote : ""); }
     const others = TEAMS.filter(g=>g!==team && groupHTML(g));
     if(others.length) h += `<details class="others"><summary>Other teams' tools</summary>${others.map(g=>`<h3>${GROUP_TITLES[g]}</h3><div class="tiles">${groupHTML(g)}</div>`).join("")}</details>`;
   }

@@ -258,3 +258,11 @@ VERSION 4.7.2 CHANGES
   optional "Month board position" in Edit vehicle (1 = first column).
 - Vehicles home: the Workboard vehicles (Movanos, Hilux) are listed first; vehicles not in use stay at the bottom.
 - Only vehicles.js, index.html and sw.js (version) changed. No Firestore rules change.
+
+VERSION 4.7.3 CHANGES
+- Vehicle servicing: new optional "Service interval (months)" in Edit vehicle (blank = 12). The next service is due
+  that many months after the last service, or at last service mileage + interval miles, whichever comes first
+  (e.g. 24 months for the two Movanos).
+- Main page: new "Misc tools" section for everyone, with Field records moved into it from SI tools. Order: Tools for
+  all staff (Vehicles), then the team's own tools, then Misc tools ("Other teams' tools" stays collapsed below).
+- Files: index.html, sw.js, vehicles.js, README.txt. No Firestore rules change.
